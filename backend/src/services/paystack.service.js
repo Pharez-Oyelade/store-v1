@@ -1,6 +1,16 @@
 import crypto from "node:crypto";
 
 const PAYSTACK_BASE_URL = "https://api.paystack.co";
+const PAYSTACK_TIMEOUT_MS = 15000;
+
+async function parseJsonSafe(response) {
+  const text = await response.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    return { message: `Paystack gateway returned non-JSON response (${response.status})` };
+  }
+}
 
 /**
  * Initialize a Paystack transaction
@@ -20,9 +30,10 @@ export const initializeTransaction = async (data) => {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(data),
+    signal: AbortSignal.timeout(PAYSTACK_TIMEOUT_MS),
   });
 
-  const result = await response.json();
+  const result = await parseJsonSafe(response);
   if (!response.ok) {
     const err = new Error(result.message || "Failed to initialize Paystack transaction");
     err.status = response.status;
@@ -45,14 +56,26 @@ export const verifyTransaction = async (reference) => {
     throw new Error("Paystack secret key is missing");
   }
 
-  const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/verify/${reference}`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-    },
-  });
+  const safeRef = String(reference || "").trim();
+  if (!safeRef || !/^[a-zA-Z0-9._-]+$/.test(safeRef)) {
+    const err = new Error("Invalid transaction reference format");
+    err.status = 400;
+    err.statusCode = 400;
+    throw err;
+  }
 
-  const result = await response.json();
+  const response = await fetch(
+    `${PAYSTACK_BASE_URL}/transaction/verify/${encodeURIComponent(safeRef)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+      },
+      signal: AbortSignal.timeout(PAYSTACK_TIMEOUT_MS),
+    }
+  );
+
+  const result = await parseJsonSafe(response);
   if (!response.ok) {
     const err = new Error(result.message || "Failed to verify Paystack transaction");
     err.status = response.status;
@@ -104,9 +127,10 @@ export const fetchBanks = async () => {
     headers: {
       Authorization: `Bearer ${secretKey}`,
     },
+    signal: AbortSignal.timeout(PAYSTACK_TIMEOUT_MS),
   });
 
-  const result = await response.json();
+  const result = await parseJsonSafe(response);
   if (!response.ok) {
     throw new Error(result.message || "Failed to fetch bank list from Paystack");
   }
@@ -135,10 +159,11 @@ export const resolveAccountNumber = async (accountNumber, bankCode) => {
       headers: {
         Authorization: `Bearer ${secretKey}`,
       },
+      signal: AbortSignal.timeout(PAYSTACK_TIMEOUT_MS),
     }
   );
 
-  const result = await response.json();
+  const result = await parseJsonSafe(response);
   if (!response.ok) {
     throw new Error(result.message || "Could not resolve account name. Check details and try again.");
   }
@@ -174,9 +199,10 @@ export const createSubaccount = async ({
       account_number: accountNumber,
       percentage_charge: percentageCharge,
     }),
+    signal: AbortSignal.timeout(PAYSTACK_TIMEOUT_MS),
   });
 
-  const result = await response.json();
+  const result = await parseJsonSafe(response);
   if (!response.ok) {
     throw new Error(result.message || "Failed to create Paystack subaccount");
   }

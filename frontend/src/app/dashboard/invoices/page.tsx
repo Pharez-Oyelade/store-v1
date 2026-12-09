@@ -23,7 +23,8 @@ import {
 } from "lucide-react";
 import { useInvoices, usePayoutAccount } from "@/hooks/useInvoices";
 import { useDebounce } from "@/hooks/useDebounce";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { buildWhatsAppLink, formatCurrency, formatDate } from "@/lib/utils";
+import { PaginationControls } from "@/components/ui/PaginationControls";
 import toast from "react-hot-toast";
 import { InvoiceStatus } from "@/types";
 
@@ -93,17 +94,17 @@ export default function InvoicesListPage() {
     }
     const url = `${window.location.origin}/i/${inv.accessToken}`;
     const custName = inv.customerSnapshot?.name || "Valued Customer";
-    const phone = inv.customerSnapshot?.phone?.replace(/[^0-9]/g, "") || "";
+    const phone = inv.customerSnapshot?.phone || "";
 
     const message = `Hi ${custName}, here is your live invoice #${inv.invoiceNumber}.\n\nTotal: ${formatCurrency(
       inv.totalAmount,
     )}\nBalance Due: ${formatCurrency(inv.balanceDue)}\n\n👉 View invoice, pay online, or see transfer details here:\n${url}`;
 
     const waUrl = phone
-      ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
+      ? buildWhatsAppLink(phone, message)
       : `https://wa.me/?text=${encodeURIComponent(message)}`;
 
-    window.open(waUrl, "_blank");
+    window.open(waUrl, "_blank", "noopener,noreferrer");
   };
 
   return (
@@ -240,7 +241,7 @@ export default function InvoicesListPage() {
           <p className="text-xl font-extrabold text-indigo-600 mt-1">
             {metrics.totalInvoiced > 0
               ? `${Math.round((metrics.totalCollected / metrics.totalInvoiced) * 100)}%`
-              : "100%"}
+              : "0%"}
           </p>
           <p className="text-[11px] text-gray-400 mt-0.5">Paid vs Total</p>
         </div>
@@ -490,6 +491,30 @@ export default function InvoicesListPage() {
             })}
           </div>
         )}
+
+        {data?.pagination &&
+          (() => {
+            const p = data.pagination as {
+              page: number;
+              pages?: number;
+              totalPages?: number;
+              hasNextPage?: boolean;
+              hasPrevPage?: boolean;
+            };
+            const totalPages = p.totalPages ?? p.pages ?? 1;
+            if (totalPages <= 1) return null;
+            return (
+              <div className="border-t border-gray-100 p-4">
+                <PaginationControls
+                  currentPage={p.page}
+                  totalPages={totalPages}
+                  hasNextPage={p.hasNextPage ?? p.page < totalPages}
+                  hasPrevPage={p.hasPrevPage ?? p.page > 1}
+                  onPageChange={(newPage) => setPage(newPage)}
+                />
+              </div>
+            );
+          })()}
       </div>
     </div>
   );

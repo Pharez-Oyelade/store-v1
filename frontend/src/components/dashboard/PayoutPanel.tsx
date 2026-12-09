@@ -100,29 +100,47 @@ export default function PayoutPanel() {
     );
   }, [uniqueBanks, searchBankQuery, selectedBankName]);
 
-  // Trigger NUBAN verification when bankCode and 10-digit account number are present
+  // Trigger NUBAN verification only when user enters a NEW bank/10-digit account pair
   useEffect(() => {
-    if (selectedBankCode && accountNumber.length === 10) {
-      resolveBankMutation.mutate(
-        { accountNumber, bankCode: selectedBankCode },
-        {
-          onSuccess: (data) => {
-            setResolvedAccountName(data.account_name);
-            toast.success(`Account verified: ${data.account_name}`);
-          },
-          onError: (err: any) => {
-            setResolvedAccountName("");
-            toast.error(
-              err.message ||
-                "Could not resolve account details. Please check numbers.",
-            );
-          },
-        },
-      );
-    } else {
+    if (!selectedBankCode || accountNumber.length !== 10) {
       setResolvedAccountName("");
+      return;
     }
-  }, [selectedBankCode, accountNumber]);
+
+    // Skip redundant verification when details match the already-verified saved account
+    if (
+      payoutAccount?.isVerified &&
+      selectedBankCode === payoutAccount.bankCode &&
+      accountNumber === payoutAccount.accountNumber
+    ) {
+      setResolvedAccountName(payoutAccount.accountName || "");
+      return;
+    }
+
+    resolveBankMutation.mutate(
+      { accountNumber, bankCode: selectedBankCode },
+      {
+        onSuccess: (data) => {
+          setResolvedAccountName(data.account_name);
+          toast.success(`Account verified: ${data.account_name}`);
+        },
+        onError: (err: any) => {
+          setResolvedAccountName("");
+          toast.error(
+            err.message ||
+              "Could not resolve account details. Please check numbers.",
+          );
+        },
+      },
+    );
+  }, [
+    selectedBankCode,
+    accountNumber,
+    payoutAccount?.isVerified,
+    payoutAccount?.bankCode,
+    payoutAccount?.accountNumber,
+    payoutAccount?.accountName,
+  ]);
 
   const handleSelectBank = (b: { name: string; code: string }) => {
     setSelectedBankCode(b.code);

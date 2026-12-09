@@ -18,6 +18,10 @@ import {
   TableShell,
 } from "@/components/dashboard/DashboardPrimitives";
 import { useDeleteOrder, useOrders, useUpdateOrder } from "@/hooks/useOrders";
+import {
+  useDeleteCustomRequest,
+  useUpdateCustomRequest,
+} from "@/hooks/useCustomRequests";
 import { buildWhatsAppLink, formatCurrency, formatDate } from "@/lib/utils";
 import { OrderStatus, type Order } from "@/types";
 import { useAuthStore } from "@/store/authStore";
@@ -57,7 +61,7 @@ export default function OrdersPage() {
   const [searchTerm, setSearchTerm] = useState<string>(initialSearch);
   const debouncedSearchTerm = useDebounce(searchTerm, 400);
 
-  // L3: Sync filters and pagination to URL query params
+  // Sync filters and pagination to URL query params
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams();
@@ -84,6 +88,17 @@ export default function OrdersPage() {
     search: debouncedSearchTerm.trim() || undefined,
   });
   const deleteOrder = useDeleteOrder();
+  const deleteDemand = useDeleteCustomRequest();
+
+  const handleDeleteEntry = (order: Order) => {
+    const label = order.isBespoke ? "bespoke demand" : "order";
+    if (!confirm(`Delete ${label} for ${order.customerSnapshot.name}?`)) return;
+    if (order.isBespoke) {
+      deleteDemand.mutate(order._id);
+    } else {
+      deleteOrder.mutate(order._id);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl pb-16">
@@ -233,7 +248,15 @@ export default function OrdersPage() {
         </div>
       </div>
 
-      {orders.data?.orders.length ? (
+      {orders.isLoading ? (
+        <div className="rounded-lg border border-gray-100 bg-white p-6 shadow-card space-y-4 animate-pulse">
+          <div className="h-5 w-1/4 rounded bg-gray-100" />
+          <div className="h-12 rounded bg-gray-50" />
+          <div className="h-12 rounded bg-gray-50" />
+          <div className="h-12 rounded bg-gray-50" />
+          <div className="h-12 rounded bg-gray-50" />
+        </div>
+      ) : orders.data?.orders.length ? (
         <>
           {/* Mobile Card View */}
           <div className="md:hidden space-y-4 mb-4">
@@ -241,12 +264,7 @@ export default function OrdersPage() {
               <OrderCard
                 key={order._id}
                 order={order}
-                onDelete={() => {
-                  if (
-                    confirm(`Delete order for ${order.customerSnapshot.name}?`)
-                  )
-                    deleteOrder.mutate(order._id);
-                }}
+                onDelete={() => handleDeleteEntry(order)}
               />
             ))}
           </div>
@@ -271,14 +289,7 @@ export default function OrdersPage() {
                     <OrderRow
                       key={order._id}
                       order={order}
-                      onDelete={() => {
-                        if (
-                          confirm(
-                            `Delete order for ${order.customerSnapshot.name}?`,
-                          )
-                        )
-                          deleteOrder.mutate(order._id);
-                      }}
+                      onDelete={() => handleDeleteEntry(order)}
                     />
                   ))}
                 </tbody>
@@ -316,6 +327,7 @@ function OrderCard({
   onDelete: () => void;
 }) {
   const updateOrder = useUpdateOrder(order._id);
+  const updateDemandStatus = useUpdateCustomRequest(order._id);
   const vendor = useAuthStore((s) => s.vendor);
   const isPremium =
     vendor?.subscriptionPlan === "atelier" ||
@@ -333,9 +345,14 @@ function OrderCard({
       event.target.value = order.status;
       return;
     }
-    updateOrder.mutate({ status: newStatus });
 
-    if (isPremium) {
+    if (order.isBespoke) {
+      updateDemandStatus.mutate({ status: newStatus });
+    } else {
+      updateOrder.mutate({ status: newStatus });
+    }
+
+    if (isPremium && !order.isBespoke) {
       let link = "";
       if (newStatus === "confirmed" || newStatus === OrderStatus.Confirmed)
         link = order.whatsappLinks?.confirmed || "";
@@ -353,6 +370,7 @@ function OrderCard({
               </p>
               <div className="flex gap-2">
                 <button
+                  type="button"
                   onClick={() => toast.dismiss(t.id)}
                   className="px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded"
                 >
@@ -493,14 +511,19 @@ function OrderCard({
           href={buildWhatsAppLink(order.customerSnapshot.phone, message)}
           target="_blank"
           rel="noreferrer"
-          onClick={() => updateOrder.mutate({ whatsappSent: true })}
+          onClick={() => {
+            if (!order.isBespoke) updateOrder.mutate({ whatsappSent: true });
+          }}
           className="shrink-0 flex size-10 items-center justify-center rounded-md border border-gray-200 text-brand-700 hover:bg-brand-50"
+          aria-label="Send WhatsApp confirmation"
         >
           <MessageCircle className="size-5" />
         </a>
         <button
+          type="button"
           onClick={onDelete}
           className="shrink-0 flex size-10 items-center justify-center rounded-md border border-gray-200 text-error-600 hover:bg-error-50"
+          aria-label="Delete order"
         >
           <Trash2 className="size-5" />
         </button>
@@ -511,6 +534,7 @@ function OrderCard({
 
 function OrderRow({ order, onDelete }: { order: Order; onDelete: () => void }) {
   const updateOrder = useUpdateOrder(order._id);
+  const updateDemandStatus = useUpdateCustomRequest(order._id);
   const vendor = useAuthStore((s) => s.vendor);
   const isPremium =
     vendor?.subscriptionPlan === "atelier" ||
@@ -528,9 +552,14 @@ function OrderRow({ order, onDelete }: { order: Order; onDelete: () => void }) {
       event.target.value = order.status;
       return;
     }
-    updateOrder.mutate({ status: newStatus });
 
-    if (isPremium) {
+    if (order.isBespoke) {
+      updateDemandStatus.mutate({ status: newStatus });
+    } else {
+      updateOrder.mutate({ status: newStatus });
+    }
+
+    if (isPremium && !order.isBespoke) {
       let link = "";
 
       if (newStatus === "confirmed" || newStatus === OrderStatus.Confirmed)
@@ -549,6 +578,7 @@ function OrderRow({ order, onDelete }: { order: Order; onDelete: () => void }) {
               </p>
               <div className="flex gap-2">
                 <button
+                  type="button"
                   onClick={() => toast.dismiss(t.id)}
                   className="px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded transition-colors"
                 >
@@ -704,13 +734,16 @@ function OrderRow({ order, onDelete }: { order: Order; onDelete: () => void }) {
             href={buildWhatsAppLink(order.customerSnapshot.phone, message)}
             target="_blank"
             rel="noreferrer"
-            onClick={() => updateOrder.mutate({ whatsappSent: true })}
+            onClick={() => {
+              if (!order.isBespoke) updateOrder.mutate({ whatsappSent: true });
+            }}
             className="inline-flex size-8 items-center justify-center rounded-md border border-gray-200 text-brand-700 hover:bg-brand-50"
             aria-label="Send WhatsApp confirmation"
           >
             <MessageCircle className="size-4" />
           </a>
           <button
+            type="button"
             onClick={onDelete}
             className="inline-flex size-8 items-center justify-center rounded-md border border-gray-200 text-error-600 hover:bg-error-50"
             aria-label="Delete order"

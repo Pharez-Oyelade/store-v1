@@ -18,7 +18,9 @@ import {
   Wifi,
 } from "lucide-react";
 import { useNetworkStore } from "@/store/networkStore";
-import { QueuedMutation, EntityType } from "@/lib/offline/outbox";
+import { EntityType, resetMutationForRetry } from "@/lib/offline/outbox";
+import { syncPendingMutations } from "@/lib/offline/syncEngine";
+import { queryClient } from "@/lib/react-query";
 import { formatDate } from "@/lib/utils";
 
 function getEntityIcon(type: EntityType) {
@@ -105,7 +107,7 @@ export default function SyncCenterDrawer() {
             <button
               type="button"
               disabled={isSyncing || !isOnline}
-              onClick={() => triggerSync()}
+              onClick={() => syncPendingMutations({ forceRetry: true })}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shadow-2xs"
             >
               <RefreshCw size={12} className={isSyncing ? "animate-spin" : ""} />
@@ -160,14 +162,36 @@ export default function SyncCenterDrawer() {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    title="Discard from queue"
-                    onClick={() => removeItem(item.id)}
-                    className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {item.status === "failed" && isOnline && (
+                      <button
+                        type="button"
+                        title="Retry this item"
+                        aria-label="Retry this item"
+                        disabled={isSyncing}
+                        onClick={async () => {
+                          await resetMutationForRetry(item.id);
+                          await refreshQueue();
+                          syncPendingMutations({ forceRetry: true });
+                        }}
+                        className="p-1 rounded text-brand-600 hover:bg-brand-50 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="Discard from queue"
+                      aria-label="Discard from queue"
+                      onClick={async () => {
+                        await removeItem(item.id);
+                        queryClient.invalidateQueries();
+                      }}
+                      className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Status Pill */}

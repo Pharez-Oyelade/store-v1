@@ -5,11 +5,13 @@ import WhatsAppLog from "../models/whatsappLogModel.js";
 import Product from "../models/productModel.js";
 import Customer from "../models/customerModel.js";
 import Order from "../models/orderModel.js";
-import { normalizeOrderItems } from "../controllers/order.controller.js";
+import { normalizeOrderItems, depleteInventory } from "./inventory.service.js";
 import { createNotification } from "../services/notification.service.js";
 import { getRevenueOverview } from "../services/analytics.service.js";
 import { sendTextMessage, sendInteractiveButtons } from "./whatsappCloudApi.service.js";
 import { processWithGemini } from "./whatsappNlu.service.js";
+import { escapeRegex } from "../utils/escapeRegex.js";
+import { PLAN_LIMITS } from "../models/subscriptionModel.js";
 
 /* ── Phone Normalization ────────────────────────────────────────────── */
 
@@ -92,7 +94,7 @@ async function resolveVendor(senderPhone) {
  * Sessions auto-expire after 20 minutes via TTL index.
  */
 async function getOrCreateSession(vendor, senderPhone, senderType, teamMember) {
-  let session = await WhatsAppSession.findOne({ senderPhone });
+  let session = await WhatsAppSession.findOne({ senderPhone, vendor: vendor._id });
 
   if (!session) {
     session = await WhatsAppSession.create({
@@ -110,7 +112,6 @@ async function getOrCreateSession(vendor, senderPhone, senderType, teamMember) {
     });
   }
 
-  /* Refresh TTL on every interaction */
   session.lastActiveAt = new Date();
   return session;
 }
@@ -159,7 +160,7 @@ async function executeFunctionCall(fnCall, vendorId) {
  */
 async function searchCatalog(vendorId, query, category) {
   const filter = { vendor: vendorId, status: "active" };
-  if (category) filter.category = { $regex: category, $options: "i" };
+  if (category) filter.category = { $regex: escapeRegex(String(category)), $options: "i" };
 
   const products = await Product.find(filter)
     .select("name category variants basePrice")
@@ -172,11 +173,8 @@ async function searchCatalog(vendorId, query, category) {
     });
   }
 
-  /*
-   * Score products by relevance to query keywords.
-   * Simple text matching against product name, variant labels, colors, and sizes.
-   */
-  const queryWords = query.toLowerCase().split(/\s+/);
+  const safeQuery = String(query || "").trim();
+  const queryWords = safeQuery ? safeQuery.toLowerCase().split(/\s+/) : [];
 
   const scored = products.map((p) => {
     const searchText = [
@@ -229,13 +227,15 @@ async function searchCatalog(vendorId, query, category) {
  * Looks up customers by name or phone number fragment.
  */
 async function lookupCustomer(vendorId, query) {
-  const isPhoneQuery = /^\d+$/.test(query.replace(/[\s\-+]/g, ""));
+  const safeQuery = String(query || "").trim();
+  if (!safeQuery) return JSON.stringify({ found: 0, message: "No customer query provided." });
+  const isPhoneQuery = /^\d+$/.test(safeQuery.replace(/[\s\-+]/g, ""));
 
   let customers;
   if (isPhoneQuery) {
     customers = await Customer.find({
       vendor: vendorId,
-      phone: { $regex: query.replace(/[\s\-+]/g, ""), $options: "i" },
+      phone: { $regex: escapeRegex(safeQuery.replace(/[\s\-+]/g, "")), $options: "i" },
     })
       .select("name phone email ltv orderCount")
       .limit(5)
@@ -243,7 +243,7 @@ async function lookupCustomer(vendorId, query) {
   } else {
     customers = await Customer.find({
       vendor: vendorId,
-      name: { $regex: query, $options: "i" },
+      name: { $regex: escapeRegex(safeQuery), $options: "i" },
     })
       .select("name phone email ltv orderCount")
       .limit(5)
@@ -283,7 +283,7 @@ async function createOrderDraft(vendorId, args) {
     const products = await Product.find({
       vendor: vendorId,
       status: "active",
-      name: { $regex: item.productName, $options: "i" },
+      name: { $regex: escapeRegex(String(item.productName || "")), $options: "i" },
     }).lean();
 
     if (!products.length) {
@@ -601,6 +601,31 @@ async function executeOrderCreation(session) {
     0,
   );
 
+  // Enforce monthly order limit for subscription plan
+  const vendorDoc = await Vendor.findById(vendor).select("subscriptionPlan");
+  const plan = vendorDoc?.subscriptionPlan || "free";
+  const maxOrders = (PLAN_LIMITS[plan] || PLAN_LIMITS.free).ordersPerMonth;
+  if (maxOrders !== Infinity) {
+    const startOfMonth = new Date();
+    startOfMonth.setUTCDate(1);
+    startOfMonth.setUTCHours(0, 0, 0, 0);
+    const monthlyCount = await Order.countDocuments({
+      vendor,
+      createdAt: { $gte: startOfMonth },
+    });
+    if (monthlyCount >= maxOrders) {
+      return {
+        success: false,
+        error: `Monthly order limit reached (${maxOrders} orders on your ${plan} plan). Upgrade in Vendra Dashboard to log more orders.`,
+      };
+    }
+  }
+
+  const depositPaid = Number(payment.depositPaid) || 0;
+  const isConfirmed =
+    payment.paymentStatus === "paid" ||
+    (totalAmount > 0 && depositPaid >= totalAmount);
+
   /* Create the order */
   const order = await Order.create({
     vendor,
@@ -612,10 +637,21 @@ async function executeOrderCreation(session) {
     },
     items: normalizedItems,
     totalAmount,
-    depositPaid: payment.depositPaid || 0,
+    depositPaid,
+    status: isConfirmed ? "confirmed" : "pending",
     notes: notes || "",
     source: "whatsapp",
   });
+
+  // Deplete inventory atomically so stock is actually updated
+  try {
+    await depleteInventory(order);
+    order.stockDepleted = true;
+    await order.save();
+  } catch (stockErr) {
+    await Order.findByIdAndDelete(order._id);
+    return { success: false, error: stockErr.message || "Insufficient stock to create order." };
+  }
 
   /* Notification for the web dashboard */
   await createNotification(vendor, {
@@ -661,8 +697,11 @@ async function executeStockAdjustment(session) {
     return { success: false, error: `Variant "${item.variantLabel}" not found.` };
   }
 
-  /* item.quantity here is used as the change amount (positive = restock) */
-  variant.quantity = Math.max(0, variant.quantity + item.quantity);
+  const delta =
+    typeof item.quantityChange === "number"
+      ? item.quantityChange
+      : Number(item.quantity) || 0;
+  variant.quantity = Math.max(0, variant.quantity + delta);
 
   /* Reactivate if product was sold_out and now has stock */
   if (product.status === "sold_out" && variant.quantity > 0) {
@@ -742,32 +781,43 @@ export async function handleIncomingMessage(senderPhone, messageText, messageId,
   /* ── Step 3: Get or create session ────────────────────── */
   const session = await getOrCreateSession(vendor, normalized, senderType, teamMember);
 
-  /* Log inbound message */
-  await WhatsAppLog.create({
-    vendor: vendor._id,
-    direction: "inbound",
-    senderPhone: normalized,
-    recipientPhone: process.env.WHATSAPP_PHONE_NUMBER_ID,
-    messageId,
-    messageType,
-    content: messageText,
-    status: "received",
-    metadata,
-  });
+  /* Log inbound message (gracefully ignore concurrent duplicate messageId E11000) */
+  try {
+    await WhatsAppLog.create({
+      vendor: vendor._id,
+      direction: "inbound",
+      senderPhone: normalized,
+      recipientPhone: process.env.WHATSAPP_PHONE_NUMBER_ID || "vendra_bot",
+      messageId,
+      messageType,
+      content: messageText,
+      status: "received",
+      metadata,
+    });
+  } catch (logErr) {
+    if (logErr?.code === 11000) {
+      return;
+    }
+    console.error("[WhatsAppLog] Failed to save inbound log:", logErr.message);
+  }
 
   /* ── Step 4: Handle confirmations / cancellations ─────── */
   const lowerText = (messageText || "").trim().toLowerCase();
   const isConfirmation =
+    lowerText === "btn_confirm" ||
+    lowerText === "✅ confirm" ||
     lowerText === "yes" ||
+    lowerText === "yes!" ||
     lowerText === "confirm" ||
     lowerText === "yes confirm" ||
     lowerText === "go ahead" ||
     lowerText === "proceed" ||
     lowerText === "log it" ||
-    lowerText === "ok" ||
-    lowerText.startsWith("yes");
+    lowerText === "ok";
 
   const isCancellation =
+    lowerText === "btn_cancel" ||
+    lowerText === "❌ cancel" ||
     lowerText === "no" ||
     lowerText === "cancel" ||
     lowerText === "nah" ||
@@ -776,11 +826,29 @@ export async function handleIncomingMessage(senderPhone, messageText, messageId,
     lowerText === "nevermind";
 
   if (session.state === "pending_confirmation") {
-    if (isConfirmation) {
+    if (
+      session.pendingConfirmation?.expiresAt &&
+      new Date(session.pendingConfirmation.expiresAt) < new Date()
+    ) {
+      session.state = "idle";
+      session.draftData = { items: [], customer: {}, payment: {} };
+      session.pendingConfirmation = {};
+      await session.save();
+      if (isConfirmation || isCancellation) {
+        await sendTextMessage(
+          normalized,
+          "That confirmation expired after 10 minutes. Please send your request again so I can prepare a fresh summary."
+        );
+        return;
+      }
+    } else if (isConfirmation) {
+      const claimed = await WhatsAppSession.findOneAndUpdate(
+        { _id: session._id, state: "pending_confirmation" },
+        { $set: { state: "idle" } }
+      );
+      if (!claimed) return;
       return await handleConfirmation(session, vendor, normalized, startTime);
-    }
-
-    if (isCancellation) {
+    } else if (isCancellation) {
       session.state = "idle";
       session.draftData = { items: [], customer: {}, payment: {} };
       session.pendingConfirmation = {};
@@ -790,7 +858,6 @@ export async function handleIncomingMessage(senderPhone, messageText, messageId,
       await sendTextMessage(normalized, "Cancelled ✌️ No changes were made. What else can I help with?");
       return;
     }
-    /* If not a clear yes/no, fall through to Gemini for disambiguation */
   }
 
   /* ── Step 5: Process with Gemini AI ───────────────────── */
@@ -880,7 +947,8 @@ export async function handleIncomingMessage(senderPhone, messageText, messageId,
               productId: parsed.draft.productId,
               productName: parsed.draft.productName,
               variantLabel: parsed.draft.variantLabel,
-              quantity: parsed.draft.change,
+              quantity: Math.abs(Number(parsed.draft.change) || 1),
+              quantityChange: Number(parsed.draft.change) || 0,
               price: 0,
             },
           ],
@@ -951,13 +1019,13 @@ export async function handleIncomingMessage(senderPhone, messageText, messageId,
   await WhatsAppLog.create({
     vendor: vendor._id,
     direction: "outbound",
-    senderPhone: process.env.WHATSAPP_PHONE_NUMBER_ID,
+    senderPhone: process.env.WHATSAPP_PHONE_NUMBER_ID || "vendra_bot",
     recipientPhone: normalized,
     messageType: "text",
     content: outboundText || "(no content)",
     status: "sent",
     processingTimeMs: Date.now() - startTime,
-  });
+  }).catch(() => {});
 }
 
 /* ── Confirmation Handler ───────────────────────────────────────────── */

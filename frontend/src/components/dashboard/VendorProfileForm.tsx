@@ -7,10 +7,13 @@ import Button from "@/components/custom/Button";
 import Input from "@/components/ui/Input";
 import { FieldLabel, TextArea } from "@/components/dashboard/DashboardPrimitives";
 import { useUpdateVendorProfile, useVendorProfile } from "@/hooks/useVendorProfile";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import toast from "react-hot-toast";
 
 export default function VendorProfileForm({ compact = false }: { compact?: boolean }) {
   const profile = useVendorProfile();
   const updateProfile = useUpdateVendorProfile();
+  const [isDirty, setIsDirty] = useState(false);
   const [form, setForm] = useState({
     businessName: "",
     email: "",
@@ -36,18 +39,29 @@ export default function VendorProfileForm({ compact = false }: { compact?: boole
       whatsapp: profile.data.socials?.whatsapp ?? "",
       businessType:
         profile.data.businessType && profile.data.businessType !== "unselected"
-          ? profile.data.businessType
+          ? profile.data.businessType === "made_to_order"
+            ? "ready_to_wear"
+            : profile.data.businessType
           : "ready_to_wear",
     });
+    setIsDirty(false);
   }, [profile.data]);
+
+  useUnsavedChanges(isDirty);
 
   function update<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((current) => ({ ...current, [key]: value }));
+    setIsDirty(true);
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await updateProfile.mutateAsync(form);
+    try {
+      await updateProfile.mutateAsync(form);
+      setIsDirty(false);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to save profile changes");
+    }
   }
 
   if (profile.isLoading) return <p className="text-sm text-gray-500">Loading profile...</p>;

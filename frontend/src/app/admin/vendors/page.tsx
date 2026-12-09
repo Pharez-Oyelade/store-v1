@@ -302,22 +302,24 @@ export default function AdminVendorsPage() {
         open={emailModal}
         title="Email Vendor Audience"
         confirmLabel="Send Email"
+        isLoading={sendSegmentEmail.isPending}
+        confirmDisabled={!emailSubject.trim() || !emailMessage.trim()}
         onCancel={() => {
           setEmailModal(false);
           setEmailSubject("");
           setEmailMessage("");
         }}
         onConfirm={() => {
-          if (!emailSubject || !emailMessage) return;
+          if (!emailSubject.trim() || !emailMessage.trim()) return;
           sendSegmentEmail.mutate(
             {
               segment: emailSegment,
               plan: params.plan !== "all" ? params.plan : undefined,
-              subject: emailSubject,
-              message: emailMessage,
+              subject: emailSubject.trim(),
+              message: emailMessage.trim(),
             },
             {
-              onSettled: () => {
+              onSuccess: () => {
                 setEmailModal(false);
                 setEmailSubject("");
                 setEmailMessage("");
@@ -327,6 +329,13 @@ export default function AdminVendorsPage() {
         }}
       >
         <div className="space-y-3">
+          {params.plan && params.plan !== "all" && (
+            <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-300">
+              Active plan filter applied: only vendors on the{" "}
+              <strong className="capitalize">{params.plan}</strong> plan will
+              receive this broadcast.
+            </div>
+          )}
           <div>
             <label className="text-sm text-white/50">Target Audience</label>
             <select

@@ -63,6 +63,18 @@ const teamMemberSchema = new mongoose.Schema(
     lastLogin: {
       type: Date,
     },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
+    passwordResetToken: {
+      type: String,
+      select: false,
+    },
+    passwordResetExpires: {
+      type: Date,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -71,6 +83,7 @@ const teamMemberSchema = new mongoose.Schema(
 
 /* ── Compound index: one email per store workspace ────────── */
 teamMemberSchema.index({ vendor: 1, email: 1 }, { unique: true });
+teamMemberSchema.index({ phone: 1 });
 
 /* ── Pre-save Hook: Hash Password ─────────────────────────── */
 teamMemberSchema.pre("save", async function () {

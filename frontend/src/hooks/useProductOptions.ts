@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import { useProducts } from "@/hooks/useProducts";
 
 import { useAuthStore } from "@/store/authStore";
@@ -209,21 +209,19 @@ export function useProductOptions() {
   // Fetch vendor's existing products (up to 100) to harvest existing attributes
   const { data: productsData } = useProducts({ limit: 100 });
 
-  // Local storage state for user-added custom options
-  const [customOptions, setCustomOptions] = useState<StoredOptions>(() => {
-    if (typeof window === "undefined") {
-      return {
-        categories: [],
-        tags: [],
-        sizes: [],
-        colors: [],
-        lengths: [],
-        fits: [],
-        sleeves: [],
-      };
-    }
+  const readStoredOptions = useCallback((key: string): StoredOptions => {
+    const empty: StoredOptions = {
+      categories: [],
+      tags: [],
+      sizes: [],
+      colors: [],
+      lengths: [],
+      fits: [],
+      sleeves: [],
+    };
+    if (typeof window === "undefined") return empty;
     try {
-      const stored = localStorage.getItem(storageKey);
+      const stored = localStorage.getItem(key);
       if (stored) {
         const parsed = JSON.parse(stored);
         return {
@@ -239,16 +237,18 @@ export function useProductOptions() {
     } catch (e) {
       console.error("Failed to load product options from localStorage", e);
     }
-    return {
-      categories: [],
-      tags: [],
-      sizes: [],
-      colors: [],
-      lengths: [],
-      fits: [],
-      sleeves: [],
-    };
-  });
+    return empty;
+  }, []);
+
+  // Local storage state for user-added custom options
+  const [customOptions, setCustomOptions] = useState<StoredOptions>(() =>
+    readStoredOptions(storageKey),
+  );
+
+  // Reload custom options when vendorId hydrates or switches
+  useEffect(() => {
+    setCustomOptions(readStoredOptions(storageKey));
+  }, [storageKey, readStoredOptions]);
 
   // Persist custom options to localStorage
   const saveCustomOptions = useCallback(

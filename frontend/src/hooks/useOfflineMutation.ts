@@ -1,5 +1,6 @@
 // HOOK FOR HANDLING SEAMLESS OFFLINE-FIRST MUTATIONS
 import { useNetworkStore } from "@/store/networkStore";
+import { useAuthStore } from "@/store/authStore";
 import {
   enqueueMutation,
   saveBlob,
@@ -30,13 +31,14 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
 
   const mutate = async (payload: TPayload, files?: { file: Blob; name: string }[]) => {
     const tempId = generateLocalId(`temp_${options.entityType}`);
+    const idempotencyKey = generateLocalId("outbox");
 
     // If currently offline, queue immediately without attempting network
     if (!navigator.onLine || !isOnline) {
-      return handleOfflineSave(tempId, payload, files);
+      return handleOfflineSave(tempId, payload, files, idempotencyKey);
     }
 
-    // Try online execution first; if network disconnects mid-flight, fallback to offline queue
+    // Try online execution first with the SAME idempotency key so dropped-response fallback never duplicates
     try {
       let response: any;
       if (files && files.length > 0) {
@@ -55,12 +57,14 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
           url: options.endpoint,
           method: options.method || "POST",
           data: formData,
+          headers: { "x-idempotency-key": idempotencyKey },
         });
       } else {
         response = await api({
           url: options.endpoint,
           method: options.method || "POST",
           data: payload,
+          headers: { "x-idempotency-key": idempotencyKey },
         });
       }
 
@@ -76,7 +80,7 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
     } catch (err: any) {
       if (!navigator.onLine) {
         console.warn("[OfflineMutation] Network dropped. Falling back to offline save:", err);
-        return handleOfflineSave(tempId, payload, files);
+        return handleOfflineSave(tempId, payload, files, idempotencyKey);
       }
       if (options.onError) {
         options.onError(err);
@@ -88,10 +92,14 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
   const handleOfflineSave = async (
     tempId: string,
     payload: TPayload,
-    files?: { file: Blob; name: string }[]
+    files?: { file: Blob; name: string }[],
+    idempotencyKey?: string
   ) => {
     try {
       const blobIds: string[] = [];
+      const method = options.method || "POST";
+      const isUpdate = method === "PUT" || method === "PATCH";
+      const vendorId = useAuthStore.getState().vendor?._id;
 
       // 1. Save any binary files to IndexedDB blobs store
       if (files && files.length > 0) {
@@ -102,15 +110,17 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
         }
       }
 
-      // 2. Enqueue the mutation in the outbox
+      // 2. Enqueue the mutation in the outbox (scoped to vendorId, reusing idempotencyKey)
       const queued = await enqueueMutation({
-        tempId,
+        id: idempotencyKey,
+        vendorId,
+        tempId: isUpdate ? undefined : tempId,
         endpoint: options.endpoint,
-        method: options.method || "POST",
+        method,
         payload,
         entityType: options.entityType,
         blobIds: blobIds.length > 0 ? blobIds : undefined,
-        description: options.description || `Create ${options.entityType}`,
+        description: options.description || `${isUpdate ? "Update" : "Create"} ${options.entityType}`,
       });
 
       // 3. Build optimistic record for TanStack Query
@@ -118,30 +128,43 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
         ? options.getOptimisticRecord(tempId, payload)
         : {
             ...payload,
-            _id: tempId,
-            id: tempId,
+            _id: isUpdate ? (payload._id || options.endpoint.split("/").pop() || tempId) : tempId,
+            id: isUpdate ? (payload._id || options.endpoint.split("/").pop() || tempId) : tempId,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
             isPendingSync: true,
           };
 
-      // Save to local records store
-      await saveLocalRecord({
-        id: tempId,
-        entityType: options.entityType,
-        data: optimisticData,
-        createdAt: Date.now(),
-        isPendingSync: true,
-      });
+      if (!isUpdate) {
+        await saveLocalRecord({
+          id: tempId,
+          entityType: options.entityType,
+          data: optimisticData,
+          createdAt: Date.now(),
+          isPendingSync: true,
+        });
+      }
 
-      // 4. Update TanStack Query cache optimistically so UI reflects the change immediately
+      // 4. Update TanStack Query cache optimistically (replace in-place for PUT/PATCH, prepend for POST)
       if (options.queryKeyToUpdate) {
+        const targetId = optimisticData._id;
         queryClient.setQueriesData({ queryKey: options.queryKeyToUpdate }, (oldData: any) => {
           if (!oldData) return oldData;
 
-          // If oldData has an array property (e.g. requests, orders, products, customRequests)
+          if (isUpdate && !Array.isArray(oldData) && oldData._id === targetId) {
+            return { ...oldData, ...optimisticData };
+          }
+
           for (const key of ["requests", "customRequests", "orders", "products", "invoices", "customers", "suppliers"]) {
             if (Array.isArray(oldData[key])) {
+              if (isUpdate) {
+                return {
+                  ...oldData,
+                  [key]: oldData[key].map((row: any) =>
+                    row?._id === targetId ? { ...row, ...optimisticData } : row
+                  ),
+                };
+              }
               return {
                 ...oldData,
                 [key]: [optimisticData, ...oldData[key]],
@@ -153,6 +176,11 @@ export function useOfflineMutation<TPayload extends Record<string, any>, TData =
           }
 
           if (Array.isArray(oldData)) {
+            if (isUpdate) {
+              return oldData.map((row: any) =>
+                row?._id === targetId ? { ...row, ...optimisticData } : row
+              );
+            }
             return [optimisticData, ...oldData];
           }
 

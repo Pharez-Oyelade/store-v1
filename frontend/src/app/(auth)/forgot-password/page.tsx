@@ -43,9 +43,20 @@ export default function ForgotPasswordPage() {
       setIsSubmitted(true);
       toast.success("Password reset instructions sent");
     } catch (error: any) {
-      // Even on error, show the submitted state or message for security
-      setIsSubmitted(true);
-      toast.success("Password reset instructions sent");
+      const status = error?.status ?? error?.response?.status;
+      if (status === 429) {
+        toast.error(
+          error?.message || "Too many reset requests. Please wait a few minutes and try again.",
+        );
+      } else if (!navigator.onLine || status === undefined || status >= 500) {
+        toast.error(
+          error?.message || "Network error. Please check your connection and try again.",
+        );
+      } else {
+        // For 4xx account-lookup responses, keep generic confirmation to avoid account enumeration
+        setIsSubmitted(true);
+        toast.success("Password reset instructions sent");
+      }
     } finally {
       setLoading(false);
     }
@@ -71,7 +82,7 @@ export default function ForgotPasswordPage() {
               Check your inbox
             </h2>
             <p className="text-sm text-gray-600 mb-6 leading-relaxed">
-              If an account with that credential exists, we have sent a link to reset your password. The link will expire in 24 hours.
+              If an account with that credential has an email address on file, we have sent a password reset link that expires in 60 minutes. If your account was created with only a phone number, contact support on WhatsApp for assistance.
             </p>
             <Link
               href="/login"

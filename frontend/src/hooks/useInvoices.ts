@@ -62,9 +62,9 @@ export function useInvoice(id: string) {
     queryFn: () => apiGet<Invoice>(`/invoices/${id}`),
     enabled: !!id,
     refetchInterval: (query) => {
+      if (query.state.status === "error") return false;
       const data = query.state.data;
-      if (!data) return 5000;
-      // Stop polling when invoice is paid in full or cancelled
+      if (!data) return false;
       return data.status === "paid" || data.status === "cancelled" ? false : 8000;
     },
   });
@@ -76,7 +76,14 @@ export function usePublicInvoice(token: string, refetchInterval?: number | false
     queryKey: INVOICE_KEYS.public(token),
     queryFn: () => apiGet<Invoice>(`/invoices/public/${token}`),
     enabled: !!token,
-    refetchInterval: refetchInterval || false,
+    refetchInterval: (query) => {
+      if (!refetchInterval || query.state.status === "error") return false;
+      const data = query.state.data;
+      if (data && (data.status === "paid" || data.status === "cancelled")) {
+        return false;
+      }
+      return refetchInterval;
+    },
   });
 }
 
@@ -88,6 +95,7 @@ export function useCreateInvoice() {
     onSuccess: (newInvoice) => {
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.all });
       qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["custom-requests"] });
       qc.invalidateQueries({ queryKey: ["analytics"] });
       qc.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
       toast.success(`Invoice #${newInvoice.invoiceNumber} created!`);
@@ -121,6 +129,7 @@ export function useRecordManualPayment() {
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.detail(invId) });
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.all });
       qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["custom-requests"] });
       qc.invalidateQueries({ queryKey: ["analytics"] });
       qc.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
       toast.success("Payment recorded successfully!");
@@ -152,6 +161,7 @@ export function useVerifyPaymentProof() {
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.detail(invId) });
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.all });
       qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["custom-requests"] });
       qc.invalidateQueries({ queryKey: ["analytics"] });
       qc.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
       toast.success(
@@ -174,6 +184,8 @@ export function useCancelInvoice() {
     onSuccess: (updated) => {
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.detail(updated._id) });
       qc.invalidateQueries({ queryKey: INVOICE_KEYS.all });
+      qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["custom-requests"] });
       qc.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
       toast.success("Invoice marked as cancelled");
     },

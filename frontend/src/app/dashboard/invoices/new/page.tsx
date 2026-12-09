@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -40,8 +40,8 @@ import { useProducts } from "@/hooks/useProducts";
 import { useOfflineMutation } from "@/hooks/useOfflineMutation";
 import { generateLocalId } from "@/lib/offline/outbox";
 import { formatCurrency } from "@/lib/utils";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import toast from "react-hot-toast";
-import { m } from "framer-motion";
 
 interface LineItemDraft {
   productId?: string;
@@ -51,7 +51,7 @@ interface LineItemDraft {
   unitPrice: number | "";
 }
 
-export default function NewInvoicePage() {
+function NewInvoiceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const preloadOrderId = searchParams.get("orderId");
@@ -94,6 +94,7 @@ export default function NewInvoicePage() {
   // Financial Settings
   const [alreadyPaid, setAlreadyPaid] = useState<number | "">("");
   const [depositRequired, setDepositRequired] = useState<number | "">("");
+  const [orderDiscount, setOrderDiscount] = useState<number>(0);
   const [onlyUnpaid, setOnlyUnpaid] = useState(true);
   const [dueDate, setDueDate] = useState("");
   const [notes, setNotes] = useState("");
@@ -235,15 +236,25 @@ export default function NewInvoicePage() {
         setCustomerEmail(ord.customerSnapshot?.email || "");
         setCustomerAddress((ord.customer as any)?.address || "");
 
-        setItems(
-          ord.items.map((i) => ({
-            description: i.productName,
-            variantLabel: i.variantLabel || "",
-            quantity: i.quantity,
-            unitPrice: i.price,
-          })),
-        );
+        const mappedItems: LineItemDraft[] = ord.items.map((i) => ({
+          description: i.productName,
+          variantLabel: i.variantLabel || "",
+          quantity: i.quantity,
+          unitPrice: i.price,
+        }));
 
+        if (ord.deliveryFee && ord.deliveryFee > 0) {
+          mappedItems.push({
+            description: "Delivery Fee",
+            variantLabel:
+              ord.deliveryAddress?.state || ord.deliveryAddress?.city || "Shipping",
+            quantity: 1,
+            unitPrice: ord.deliveryFee,
+          });
+        }
+
+        setItems(mappedItems);
+        setOrderDiscount(Number(ord.discount) || 0);
         setAlreadyPaid(ord.depositPaid ? ord.depositPaid : "");
         setDepositRequired("");
       }
@@ -287,14 +298,22 @@ export default function NewInvoicePage() {
   }, [mode, selectedDemandId, singleDemandQuery.data, demandsQuery.data]);
 
   // Calculate dynamic totals
-  const calculatedTotal = items.reduce(
+  const itemsSubtotal = items.reduce(
     (sum, item) =>
       sum + (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0),
     0,
   );
+  const calculatedTotal = Math.max(0, itemsSubtotal - (Number(orderDiscount) || 0));
 
   const currentPaid = Number(alreadyPaid) || 0;
   const netBalanceDue = Math.max(0, calculatedTotal - currentPaid);
+
+  useUnsavedChanges(
+    Boolean(
+      customerName.trim() ||
+        items.some((i) => i.description.trim() || Number(i.unitPrice) > 0),
+    ),
+  );
 
   const { handleOfflineSave, isOnline } = useOfflineMutation({
     entityType: "invoice",
@@ -514,6 +533,7 @@ export default function NewInvoicePage() {
         unitPrice: Number(i.unitPrice) || 0,
       })),
       totalAmount: calculatedTotal,
+      discount: Number(orderDiscount) || 0,
       initialPaid: currentPaid,
       depositRequired: Number(depositRequired) || 0,
       dueDate: dueDate || undefined,
@@ -1477,5 +1497,20 @@ export default function NewInvoicePage() {
         </div>
       </form>
     </div>
+  );
+}
+
+export default function NewInvoicePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-16 flex flex-col items-center justify-center space-y-3">
+          <Loader2 className="w-8 h-8 text-brand-600 animate-spin" />
+          <p className="text-xs text-gray-500">Loading invoice builder...</p>
+        </div>
+      }
+    >
+      <NewInvoiceContent />
+    </Suspense>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Download } from "lucide-react";
 import {
   LineChart,
@@ -265,27 +266,29 @@ export default function AdminAnalyticsPage() {
           ) : (
             <ol className="space-y-2">
               {topPerformers.map((p, i) => (
-                <li
-                  key={p._id}
-                  className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-white/5"
-                >
-                  <span className="w-5 shrink-0 text-xs font-bold text-white/20">
-                    {i + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-white/80">
-                      {p.vendor.businessName}
-                    </p>
-                    <p className="text-xs text-white/30">@{p.vendor.handle}</p>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <p className="text-sm font-semibold text-indigo-400">
-                      {metric === "revenue"
-                        ? formatNaira(p.revenue)
-                        : `${p.orderCount} orders`}
-                    </p>
-                    <PlanBadge plan={p.vendor.subscriptionPlan} />
-                  </div>
+                <li key={p._id}>
+                  <Link
+                    href={`/admin/vendors/${p._id}`}
+                    className="flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-white/5"
+                  >
+                    <span className="w-5 shrink-0 text-xs font-bold text-white/20">
+                      {i + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-white/80">
+                        {p.vendor.businessName}
+                      </p>
+                      <p className="text-xs text-white/30">@{p.vendor.handle}</p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="text-sm font-semibold text-indigo-400">
+                        {metric === "revenue"
+                          ? formatNaira(p.revenue)
+                          : `${p.orderCount} orders`}
+                      </p>
+                      <PlanBadge plan={p.vendor.subscriptionPlan} />
+                    </div>
+                  </Link>
                 </li>
               ))}
             </ol>

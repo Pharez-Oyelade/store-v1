@@ -2,6 +2,7 @@
 
 import React from "react";
 import { MessageCircle } from "lucide-react";
+import { buildWhatsAppLink } from "@/lib/utils";
 
 interface WhatsAppFabProps {
   phone?: string;
@@ -16,16 +17,14 @@ export function WhatsAppFab({
 }: WhatsAppFabProps) {
   if (!enabled || !phone) return null;
 
-  const cleanPhone = phone.replace(/\D/g, "");
-  const formattedPhone = cleanPhone.startsWith("0")
-    ? `234${cleanPhone.slice(1)}`
-    : cleanPhone;
-
   const message = `Hello ${businessName}, I am browsing your online storefront and would like to make an inquiry!`;
-  const whatsappUrl = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
+  const whatsappUrl = buildWhatsAppLink(phone, message);
 
   return (
-    <aside aria-label="Customer WhatsApp Contact" className="fixed bottom-6 right-6 z-40">
+    <aside
+      aria-label="Customer WhatsApp Contact"
+      className="fixed bottom-20 right-4 sm:bottom-6 sm:right-6 z-40"
+    >
       <a
         href={whatsappUrl}
         target="_blank"

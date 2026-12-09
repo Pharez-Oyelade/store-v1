@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ShoppingBag, MessageCircle } from "lucide-react";
 import { StorefrontNavbar } from "@/components/storefront/StorefrontNavbar";
 import { getServerApiUrl } from "@/lib/api";
+import { buildWhatsAppLink } from "@/lib/utils";
 
 async function getVendorStorefront(handle: string) {
   try {
@@ -44,7 +45,7 @@ export async function generateMetadata({
   const vendor = await getVendorStorefront(handle);
 
   if (!vendor) {
-    return { title: "Store Not Found | Vendra" };
+    return { title: "Store Not Found" };
   }
 
   const description =
@@ -163,7 +164,7 @@ export default async function StorefrontLayout({
             
             {vendor.socials?.whatsapp && (
               <a
-                href={`https://wa.me/${vendor.socials.whatsapp.replace(/\D/g, "")}`}
+                href={buildWhatsAppLink(vendor.socials.whatsapp)}
                 target="_blank"
                 rel="noreferrer"
                 className="text-stone-400 hover:text-emerald-600 transition-colors"

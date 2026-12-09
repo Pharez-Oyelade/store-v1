@@ -1,33 +1,53 @@
 import cron from "node-cron";
 import { processAllSubscriptionExpiries } from "../services/subscription.service.js";
 
-/**
- * Initializes all background scheduled jobs for the platform.
- */
+let activeSubscriptionJob = null;
+let startupTimer = null;
+let isSweepRunning = false;
+
+async function runLockedSweep(source) {
+  if (isSweepRunning) {
+    console.log(`⏰ [Cron] Skipping overlapping ${source} sweep (already running).`);
+    return;
+  }
+  isSweepRunning = true;
+  try {
+    console.log(`⏰ [Cron] Running ${source} subscription lifecycle check...`);
+    await processAllSubscriptionExpiries();
+    console.log(`✅ [Cron] ${source} subscription lifecycle check completed.`);
+  } catch (err) {
+    console.error(`❌ [Cron] Error during ${source} subscription lifecycle check:`, err.message);
+  } finally {
+    isSweepRunning = false;
+  }
+}
+
 export function initCronJobs() {
   console.log("⏰ [Cron] Initializing background cron jobs...");
 
-  // Run daily at 00:00 (midnight) to evaluate subscription expiries and send pre-expiry notices
-  const subscriptionJob = cron.schedule("0 0 * * *", async () => {
-    console.log("⏰ [Cron] Running daily subscription lifecycle check...");
-    try {
-      await processAllSubscriptionExpiries();
-      console.log("✅ [Cron] Subscription lifecycle check completed.");
-    } catch (err) {
-      console.error("❌ [Cron] Error during subscription lifecycle check:", err.message);
-    }
-  });
+  // Run daily at 00:00 WAT (Africa/Lagos)
+  activeSubscriptionJob = cron.schedule(
+    "0 0 * * *",
+    () => runLockedSweep("daily"),
+    { timezone: "Africa/Lagos" }
+  );
 
-  // Optional: run an initial sweep on server boot after 10 seconds to catch up missed expiries
-  setTimeout(async () => {
-    try {
-      console.log("⏰ [Cron] Running initial startup subscription check...");
-      await processAllSubscriptionExpiries();
-      console.log("✅ [Cron] Initial startup subscription check completed.");
-    } catch (err) {
-      console.error("❌ [Cron] Initial startup subscription check error:", err.message);
-    }
+  // Initial startup catch-up sweep after 10 seconds
+  startupTimer = setTimeout(() => {
+    runLockedSweep("startup");
   }, 10_000);
+  startupTimer.unref?.();
 
-  return { subscriptionJob };
+  return { subscriptionJob: activeSubscriptionJob };
+}
+
+export function stopCronJobs() {
+  if (startupTimer) {
+    clearTimeout(startupTimer);
+    startupTimer = null;
+  }
+  if (activeSubscriptionJob) {
+    activeSubscriptionJob.stop();
+    activeSubscriptionJob = null;
+  }
 }

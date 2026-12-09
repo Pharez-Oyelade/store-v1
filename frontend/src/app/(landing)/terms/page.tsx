@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowLeft, Shield } from "lucide-react";
 
 export const metadata = {
-  title: "Terms of Service | Vendra",
+  title: "Terms of Service",
   description: "Terms and conditions governing the use of the Vendra platform for fashion vendors.",
 };
 

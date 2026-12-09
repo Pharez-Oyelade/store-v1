@@ -4,12 +4,16 @@ import {
   getVendorStorefront,
   getStorefrontProducts,
   getStorefrontProduct,
+  validateStorefrontCart,
   createStorefrontOrder,
   createStorefrontCustomRequest,
   validateCoupon,
   initializeStorefrontPaystack,
 } from "../controllers/storefront.controller.js";
-import { createStorefrontOrderValidators } from "../validators/storefront.validators.js";
+import {
+  createStorefrontOrderValidators,
+  createStorefrontCustomRequestValidators,
+} from "../validators/storefront.validators.js";
 import { validate } from "../validators/auth.validators.js";
 import { uploadMultiple } from "../middleware/upload.middleware.js";
 
@@ -20,8 +24,14 @@ storefrontRouter.get("/resolve-domain", resolveStorefrontDomain);
 storefrontRouter.get("/:handle", getVendorStorefront);
 storefrontRouter.get("/:handle/products", getStorefrontProducts);
 storefrontRouter.get("/:handle/products/:productId", getStorefrontProduct);
+storefrontRouter.post("/:handle/validate-cart", validateStorefrontCart);
 storefrontRouter.post("/:handle/validate-coupon", validateCoupon);
-storefrontRouter.post("/:handle/initialize-paystack", initializeStorefrontPaystack);
+storefrontRouter.post(
+  "/:handle/initialize-paystack",
+  createStorefrontOrderValidators,
+  validate,
+  initializeStorefrontPaystack,
+);
 storefrontRouter.post(
   "/:handle/orders",
   createStorefrontOrderValidators,
@@ -31,9 +41,9 @@ storefrontRouter.post(
 storefrontRouter.post(
   "/:handle/custom-requests",
   uploadMultiple,
+  createStorefrontCustomRequestValidators,
+  validate,
   createStorefrontCustomRequest,
 );
 
 export default storefrontRouter;
-
-

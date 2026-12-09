@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowLeft, Lock } from "lucide-react";
 
 export const metadata = {
-  title: "Privacy Policy | Vendra",
+  title: "Privacy Policy",
   description: "Privacy policy describing how Vendra collects, protects, and manages data for vendors and customers.",
 };
 

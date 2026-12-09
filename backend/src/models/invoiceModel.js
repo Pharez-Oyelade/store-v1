@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { roundNaira } from "../utils/money.js";
 
 const invoiceItemSchema = new mongoose.Schema(
   {
@@ -256,10 +257,13 @@ invoiceSchema.index({ vendor: 1, status: 1 });
 invoiceSchema.index({ vendor: 1, createdAt: -1 });
 invoiceSchema.index({ vendor: 1, balanceDue: 1 });
 invoiceSchema.index({ vendor: 1, "paymentHistory.paidAt": -1 });
+invoiceSchema.index({ vendor: 1, "manualPaymentProofs.status": 1 });
 
 /* ── Pre-save: Auto-compute balanceDue and status ────────────── */
 invoiceSchema.pre("save", function () {
-  this.balanceDue = Math.max(0, this.totalAmount - this.totalPaid);
+  this.totalAmount = roundNaira(this.totalAmount);
+  this.totalPaid = roundNaira(this.totalPaid);
+  this.balanceDue = roundNaira(Math.max(0, this.totalAmount - this.totalPaid));
 
   if (this.status !== "cancelled" && this.status !== "draft") {
     if (this.balanceDue <= 0 && this.totalAmount > 0) {

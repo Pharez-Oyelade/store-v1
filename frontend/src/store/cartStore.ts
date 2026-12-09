@@ -9,7 +9,20 @@ export interface CartItem {
   quantity: number;
   image?: string;
   variantLabel: string;
+  maxStock?: number;
 }
+
+const getItemKey = (item: Pick<CartItem, "productId" | "variantId" | "variantLabel">) =>
+  `${item.productId}:${item.variantId || item.variantLabel}`;
+
+const matchesCartItem = (
+  item: CartItem,
+  productId: string,
+  variantIdOrLabel: string
+) =>
+  item.productId === productId &&
+  (item.variantId === variantIdOrLabel ||
+    (!item.variantId && item.variantLabel === variantIdOrLabel));
 
 interface MultiVendorCartState {
   // Scoped carts map: { "amina-couture": [CartItem, ...], "lekki-tailor": [...] }
@@ -18,38 +31,67 @@ interface MultiVendorCartState {
   // Scoped mutations
   addItem: (vendorHandle: string, item: CartItem) => void;
   removeItem: (vendorHandle: string, productId: string, variantId: string) => void;
-  updateQuantity: (vendorHandle: string, productId: string, variantId: string, quantity: number) => void;
+  updateQuantity: (
+    vendorHandle: string,
+    productId: string,
+    variantId: string,
+    quantity: number
+  ) => void;
   clearCart: (vendorHandle?: string) => void;
 
   // Scoped queries
   getItems: (vendorHandle?: string) => CartItem[];
   getTotalItems: (vendorHandle?: string) => number;
   getTotalPrice: (vendorHandle?: string) => number;
-
-  // Legacy fallback properties for components during migration
-  items: CartItem[];
 }
 
 export const useCartStore = create<MultiVendorCartState>()(
   persist(
     (set, get) => ({
       carts: {},
-      items: [], // Legacy fallback
 
       addItem: (vendorHandle, newItem) => {
         const handle = (vendorHandle || "default").toLowerCase().trim();
+        const key = getItemKey(newItem);
+        const addQty = Math.max(1, Number(newItem.quantity) || 1);
+
         set((state) => {
           const vendorItems = state.carts[handle] || [];
-          const existingItemIndex = vendorItems.findIndex(
-            (item) => item.productId === newItem.productId && item.variantId === newItem.variantId
-          );
+          const existingIdx = vendorItems.findIndex((item) => getItemKey(item) === key);
 
           let updatedVendorItems: CartItem[];
-          if (existingItemIndex >= 0) {
-            updatedVendorItems = [...vendorItems];
-            updatedVendorItems[existingItemIndex].quantity += newItem.quantity;
+          if (existingIdx >= 0) {
+            const existing = vendorItems[existingIdx];
+            const cap =
+              typeof newItem.maxStock === "number" && newItem.maxStock > 0
+                ? newItem.maxStock
+                : typeof existing.maxStock === "number" && existing.maxStock > 0
+                  ? existing.maxStock
+                  : Infinity;
+            const nextQty = Math.min(cap, existing.quantity + addQty);
+            updatedVendorItems = vendorItems.map((item, idx) =>
+              idx === existingIdx
+                ? {
+                    ...item,
+                    quantity: nextQty,
+                    price: newItem.price,
+                    image: newItem.image || item.image,
+                    maxStock: newItem.maxStock ?? item.maxStock,
+                  }
+                : item
+            );
           } else {
-            updatedVendorItems = [...vendorItems, newItem];
+            const cap =
+              typeof newItem.maxStock === "number" && newItem.maxStock > 0
+                ? newItem.maxStock
+                : Infinity;
+            updatedVendorItems = [
+              ...vendorItems,
+              {
+                ...newItem,
+                quantity: Math.min(cap, addQty),
+              },
+            ];
           }
 
           return {
@@ -57,7 +99,6 @@ export const useCartStore = create<MultiVendorCartState>()(
               ...state.carts,
               [handle]: updatedVendorItems,
             },
-            items: updatedVendorItems, // Legacy mirror for current active
           };
         });
       },
@@ -67,14 +108,13 @@ export const useCartStore = create<MultiVendorCartState>()(
         set((state) => {
           const vendorItems = state.carts[handle] || [];
           const updatedVendorItems = vendorItems.filter(
-            (item) => !(item.productId === productId && item.variantId === variantId)
+            (item) => !matchesCartItem(item, productId, variantId)
           );
           return {
             carts: {
               ...state.carts,
               [handle]: updatedVendorItems,
             },
-            items: updatedVendorItems,
           };
         });
       },
@@ -83,37 +123,41 @@ export const useCartStore = create<MultiVendorCartState>()(
         const handle = (vendorHandle || "default").toLowerCase().trim();
         set((state) => {
           const vendorItems = state.carts[handle] || [];
-          const updatedVendorItems = vendorItems.map((item) =>
-            item.productId === productId && item.variantId === variantId
-              ? { ...item, quantity: Math.max(1, quantity) }
-              : item
-          );
+          const updatedVendorItems = vendorItems.map((item) => {
+            if (!matchesCartItem(item, productId, variantId)) return item;
+            const cap =
+              typeof item.maxStock === "number" && item.maxStock > 0
+                ? item.maxStock
+                : Infinity;
+            return {
+              ...item,
+              quantity: Math.min(cap, Math.max(1, quantity)),
+            };
+          });
           return {
             carts: {
               ...state.carts,
               [handle]: updatedVendorItems,
             },
-            items: updatedVendorItems,
           };
         });
       },
 
       clearCart: (vendorHandle) => {
         if (!vendorHandle) {
-          // Clear all carts
-          set({ carts: {}, items: [] });
+          set({ carts: {} });
           return;
         }
         const handle = vendorHandle.toLowerCase().trim();
         set((state) => {
           const nextCarts = { ...state.carts };
           delete nextCarts[handle];
-          return { carts: nextCarts, items: [] };
+          return { carts: nextCarts };
         });
       },
 
       getItems: (vendorHandle) => {
-        if (!vendorHandle) return get().items;
+        if (!vendorHandle) return [];
         const handle = vendorHandle.toLowerCase().trim();
         return get().carts[handle] || [];
       },
@@ -131,6 +175,7 @@ export const useCartStore = create<MultiVendorCartState>()(
     {
       name: "vendra-multivendor-cart",
       storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({ carts: state.carts }),
     }
   )
 );
@@ -158,7 +203,8 @@ export function useVendorCart(vendorHandle?: string) {
     getTotalPrice: () => totalPrice,
     getTotalItems: () => totalItems,
     addItem: (item: CartItem) => addItemFn(handle, item),
-    removeItem: (productId: string, variantId: string) => removeItemFn(handle, productId, variantId),
+    removeItem: (productId: string, variantId: string) =>
+      removeItemFn(handle, productId, variantId),
     updateQuantity: (productId: string, variantId: string, quantity: number) =>
       updateQuantityFn(handle, productId, variantId, quantity),
     clearCart: () => clearCartFn(handle),

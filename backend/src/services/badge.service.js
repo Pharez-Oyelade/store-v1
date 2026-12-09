@@ -15,9 +15,10 @@ export const getVendorBadgeCounts = async (vendorId) => {
   const now = new Date();
 
   const [invoicesCount, demandsCount, ordersCount] = await Promise.all([
-    // Invoices with pending manual payment proof
+    // Invoices with pending manual payment proof (excluding cancelled invoices)
     Invoice.countDocuments({
       vendor: vendorId,
+      status: { $ne: "cancelled" },
       "manualPaymentProofs.status": "pending",
     }),
 

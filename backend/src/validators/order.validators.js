@@ -58,6 +58,11 @@ export const createOrderValidators = [
     .optional()
     .isIn(["dm", "call", "walk_in", "storefront", "whatsapp"])
     .withMessage("Invalid order source"),
+
+  body("status")
+    .optional()
+    .isIn(["pending", "confirmed", "ready", "dispatched", "completed"])
+    .withMessage("Invalid initial order status"),
 ];
 
 export const updateOrderValidators = [

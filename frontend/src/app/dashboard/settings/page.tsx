@@ -35,27 +35,31 @@ function SettingsContent() {
   const profile = useVendorProfile();
 
   const userRole = (vendor?.user?.role || vendor?.role || "owner") as string;
-  const isOwner = userRole === "owner" || userRole === "admin";
-  const isManager = userRole === "manager";
+  const isOwner =
+    !vendor?.user?.isTeamMember &&
+    (userRole === "owner" || userRole === "admin");
   const isRestrictedRole = userRole === "tailor" || userRole === "sales";
 
-  const [activeTab, setActiveTab] = useState<"profile" | "team" | "billing" | "payouts">(
-    tabParam === "team" || tabParam === "billing" || tabParam === "payouts"
-      ? tabParam
-      : "profile",
-  );
-
-  // Sync activeTab whenever URL query params change (e.g. ?tab=billing from TeamPanel buttons)
-  useEffect(() => {
+  const resolveAllowedTab = (
+    raw: string | null,
+  ): "profile" | "team" | "billing" | "payouts" => {
     if (
-      tabParam === "team" ||
-      tabParam === "billing" ||
-      tabParam === "payouts" ||
-      tabParam === "profile"
+      isOwner &&
+      (raw === "team" || raw === "billing" || raw === "payouts")
     ) {
-      setActiveTab(tabParam);
+      return raw;
     }
-  }, [tabParam]);
+    return "profile";
+  };
+
+  const [activeTab, setActiveTab] = useState<
+    "profile" | "team" | "billing" | "payouts"
+  >(() => resolveAllowedTab(tabParam));
+
+  // Sync activeTab whenever URL query params change
+  useEffect(() => {
+    setActiveTab(resolveAllowedTab(tabParam));
+  }, [tabParam, isOwner]);
 
   const handleTabChange = (newTab: "profile" | "team" | "billing" | "payouts") => {
     setActiveTab(newTab);
@@ -152,15 +156,13 @@ function SettingsContent() {
             delivery messages.
           </p>
         </div>
-        <a
+        <Link
           href="/dashboard/settings/templates"
-          className="inline-flex h-9 items-center justify-center rounded-xl bg-brand-700 px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-brand-800 shrink-0"
+          className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-brand-700 px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-brand-800 shrink-0"
         >
-          <div className="flex justify-center items-center gap-2 text-white">
-            <span>Edit Templates</span>
-            <ArrowRight className="w-4 h-4" />
-          </div>
-        </a>
+          <span>Edit Templates</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
       </div>
 
       {/* Settings Navigation Tabs */}
@@ -208,7 +210,7 @@ function SettingsContent() {
           </button>
         )}
 
-        {(isOwner || isManager) && (
+        {isOwner && (
           <button
             type="button"
             onClick={() => handleTabChange("payouts")}
@@ -230,7 +232,7 @@ function SettingsContent() {
         <TeamPanel onNavigateTab={handleTabChange} />
       )}
       {isOwner && activeTab === "billing" && <BillingPanel />}
-      {(isOwner || isManager) && activeTab === "payouts" && <PayoutPanel />}
+      {isOwner && activeTab === "payouts" && <PayoutPanel />}
     </div>
   );
 }

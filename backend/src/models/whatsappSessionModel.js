@@ -56,7 +56,8 @@ const whatsappSessionSchema = new mongoose.Schema(
           },
           productName: { type: String },
           variantLabel: { type: String },
-          quantity: { type: Number, min: 1 },
+          quantity: { type: Number },
+          quantityChange: { type: Number },
           price: { type: Number, min: 0 },
         },
       ],
@@ -109,7 +110,7 @@ const whatsappSessionSchema = new mongoose.Schema(
 );
 
 /* ── Indexes ────────────────────────────────────────────────────── */
-whatsappSessionSchema.index({ senderPhone: 1 }, { unique: true });
+whatsappSessionSchema.index({ senderPhone: 1, vendor: 1 }, { unique: true });
 whatsappSessionSchema.index({ lastActiveAt: 1 }, { expireAfterSeconds: 1200 });
 
 const WhatsappSession = mongoose.model("WhatsappSession", whatsappSessionSchema);

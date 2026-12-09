@@ -13,15 +13,14 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   rightIcon?: React.ReactNode;
 }
 
-// variant styles
 const variantStyles: Record<ButtonVariant, string> = {
   primary:
-    "bg-brand-700 text-white hover:bg-brand-800 active:bg-brand-900 shadow:sm",
+    "bg-brand-700 text-white hover:bg-brand-800 active:bg-brand-900 shadow-sm",
   secondary:
     "bg-brand-50 text-brand-700 hover:bg-gray-100 active:bg-gray-200 border border-brand-200",
   ghost: "bg-transparent text-gray-600 hover:bg-gray-100 active:bg-gray-200",
   danger:
-    "bg-error-500 text-white hover:bg-error-600 active:bg-error-600 shadow:sm",
+    "bg-error-500 text-white hover:bg-error-600 active:bg-error-600 shadow-sm",
   outline:
     "bg-transparent text-gray-700 border border-gray-300 hover:bg-gray-50 active:bg-gray-100",
 };
@@ -42,7 +41,7 @@ const Button = ({
   children,
   className,
   disabled,
-  ...props //other button attributes (onClick, type)
+  ...props
 }: ButtonProps) => {
   return (
     <button
@@ -50,7 +49,7 @@ const Button = ({
       className={cn(
         "inline-flex items-center justify-center font-medium rounded-md",
         "transition-all duration-150 ease-in-out",
-        "focus-visible:ring-brand-500 focus-visible:ring-offset-2",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2",
         "disabled:opacity-50 disabled:cursor-not-allowed",
         variantStyles[variant],
         sizeStyles[size],
@@ -59,7 +58,7 @@ const Button = ({
       {...props}
     >
       {isLoading ? (
-        <Loader2 className="animate-spin shrink-0" />
+        <Loader2 className="size-4 animate-spin shrink-0" />
       ) : (
         leftIcon && <span className="shrink-0">{leftIcon}</span>
       )}

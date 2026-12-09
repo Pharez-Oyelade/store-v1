@@ -102,21 +102,28 @@ export default function AdminSubscriptionsPage() {
                         <PlanBadge plan={tier.plan} />
                       </td>
                       <td className="px-4 py-3 text-white/60">
-                        {tier.price === 0 ? "Free" : formatNaira(tier.price)}
+                        {tier.plan === "maison"
+                          ? "Custom"
+                          : tier.price === 0
+                            ? "Free"
+                            : formatNaira(tier.price)}
                       </td>
                       <td className="px-4 py-3 text-white/50">
-                        {tier.limits.products === Infinity
-                          ? "∞"
+                        {tier.limits.products === Infinity ||
+                        tier.limits.products === null
+                          ? "Unlimited"
                           : tier.limits.products}
                       </td>
                       <td className="px-4 py-3 text-white/50">
-                        {tier.limits.ordersPerMonth === Infinity
-                          ? "∞"
+                        {tier.limits.ordersPerMonth === Infinity ||
+                        tier.limits.ordersPerMonth === null
+                          ? "Unlimited"
                           : tier.limits.ordersPerMonth}
                       </td>
                       <td className="px-4 py-3 text-white/50">
-                        {tier.limits.teamSeats === Infinity
-                          ? "∞"
+                        {tier.limits.teamSeats === Infinity ||
+                        tier.limits.teamSeats === null
+                          ? "Unlimited"
                           : tier.limits.teamSeats}
                       </td>
                     </tr>

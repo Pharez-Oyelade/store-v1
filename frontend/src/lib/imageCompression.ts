@@ -49,6 +49,9 @@ export async function compressImage(
           return resolve(file);
         }
 
+        // Fill white background before drawing so transparent PNG/WebP doesn't turn black in JPEG
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
         canvas.toBlob(
@@ -81,12 +84,16 @@ export async function compressImage(
 }
 
 /**
- * Compresses an array of image files in parallel.
+ * Compresses an array of image files sequentially to prevent mobile OOM crashes on large batches.
  */
 export async function compressImages(
   files: File[],
   maxDimension = 1600,
   quality = 0.82
 ): Promise<File[]> {
-  return Promise.all(files.map((file) => compressImage(file, maxDimension, quality)));
+  const results: File[] = [];
+  for (const file of files) {
+    results.push(await compressImage(file, maxDimension, quality));
+  }
+  return results;
 }

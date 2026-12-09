@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useEffect, use } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, useRef, use } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import {
@@ -16,39 +15,13 @@ import {
   ChevronLeft,
   AlertCircle,
   RefreshCw,
+  Minus,
+  Plus,
 } from "lucide-react";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, buildWhatsAppLink } from "@/lib/utils";
 import { apiPost, apiGet } from "@/lib/api";
 import { useVendorCart } from "@/store/cartStore";
-
-// Safe, resilient Paystack inline script loader
-function loadPaystackScript(): Promise<boolean> {
-  if (typeof window === "undefined") return Promise.resolve(false);
-  if (window.PaystackPop) return Promise.resolve(true);
-
-  return new Promise((resolve) => {
-    let script = document.querySelector<HTMLScriptElement>(
-      'script[src*="paystack.co/v1/inline.js"]'
-    );
-    if (!script) {
-      script = document.createElement("script");
-      script.src = "https://js.paystack.co/v1/inline.js";
-      script.async = true;
-      document.body.appendChild(script);
-    }
-
-    const onLoad = () => resolve(Boolean(window.PaystackPop));
-    const onError = () => resolve(false);
-
-    script.addEventListener("load", onLoad, { once: true });
-    script.addEventListener("error", onError, { once: true });
-
-    // Fallback watchdog in case onload already fired
-    setTimeout(() => {
-      resolve(Boolean(window.PaystackPop));
-    }, 2500);
-  });
-}
+import { usePaystackInline } from "@/hooks/usePaystackInline";
 
 export default function StorefrontCheckout({
   params,
@@ -57,9 +30,11 @@ export default function StorefrontCheckout({
 }) {
   const unwrappedParams = use(params);
   const handle = unwrappedParams.handle;
-  const router = useRouter();
 
-  const { items, getTotalPrice, removeItem, clearCart } = useVendorCart(handle);
+  const { items, getTotalPrice, removeItem, updateQuantity, clearCart } =
+    useVendorCart(handle);
+  const { resumeTransaction } = usePaystackInline();
+  const processedReturnRef = useRef<string | null>(null);
 
   const [step, setStep] = useState<"details" | "payment">("details");
   const [loading, setLoading] = useState(false);
@@ -141,12 +116,7 @@ export default function StorefrontCheckout({
     };
   }, [handle]);
 
-  // Preload Paystack script in the background
-  useEffect(() => {
-    loadPaystackScript().catch(() => {});
-  }, []);
-
-  // Handle return from Paystack hosted checkout redirect (if applicable)
+  // Handle return from Paystack hosted checkout redirect (guarded once per ref)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const urlParams = new URLSearchParams(window.location.search);
@@ -155,7 +125,8 @@ export default function StorefrontCheckout({
       urlParams.get("reference") ||
       urlParams.get("trxref");
 
-    if (!returnRef) return;
+    if (!returnRef || processedReturnRef.current === returnRef) return;
+    processedReturnRef.current = returnRef;
 
     const pendingRaw = sessionStorage.getItem(`pending_order_${handle}`);
     if (pendingRaw) {
@@ -176,7 +147,7 @@ export default function StorefrontCheckout({
             clearCart();
             setConfirmedOrder({
               orderId: orderRes?.orderId || orderRes?._id || "CONFIRMED",
-              totalAmount: pending.payload.totalAmount || getTotalPrice(),
+              totalAmount: orderRes?.totalAmount ?? pending.totalAmount ?? getTotalPrice(),
               paymentReference: returnRef,
               customerName: pending.payload.customerName,
               customerPhone: pending.payload.customerPhone,
@@ -184,23 +155,29 @@ export default function StorefrontCheckout({
               items: pending.payload.items,
             });
             setOrderProcessingState("success");
-            window.history.replaceState({}, "", window.location.pathname);
           })
           .catch((err) => {
             toast.dismiss(verifyToast);
             toast.error(err.message || "Failed to confirm payment reference");
+            setOrderProcessingState("idle");
           })
           .finally(() => {
             setLoading(false);
+            window.history.replaceState({}, "", window.location.pathname);
           });
       } catch (e) {
         console.error("Failed to parse pending order:", e);
+        window.history.replaceState({}, "", window.location.pathname);
       }
     }
   }, [handle, getTotalPrice, clearCart]);
 
   const itemsSubtotal = getTotalPrice();
-  const discountAmount = appliedDiscount?.discountAmount || 0;
+  const discountAmount = appliedDiscount
+    ? appliedDiscount.type === "percentage"
+      ? Math.min(itemsSubtotal, Math.round((itemsSubtotal * appliedDiscount.value) / 100))
+      : Math.min(itemsSubtotal, appliedDiscount.value)
+    : 0;
   const grandTotal = Math.max(0, itemsSubtotal - discountAmount + selectedDeliveryFee);
 
   const deliveryRates = vendorData?.storefrontSettings?.deliveryRates || [];
@@ -346,86 +323,52 @@ export default function StorefrontCheckout({
     if (paymentMethod === "paystack") {
       setOrderProcessingState("launching_paystack");
 
-      const paystackKey =
-        process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
-        "pk_test_c4b2eb84f0a0f617c83c345b25ba357a5169a821";
-
-      const amountInKobo = Math.round(Number(grandTotal) * 100);
-
-      if (amountInKobo <= 0) {
+      if (grandTotal <= 0) {
         toast.error("Order total must be greater than zero");
         setLoading(false);
         setOrderProcessingState("idle");
         return;
       }
 
-      // Ensure Paystack inline script is ready
-      let isReady = typeof window !== "undefined" && Boolean(window.PaystackPop);
-      if (!isReady) {
-        setOrderProcessingState("launching_paystack");
-        isReady = await loadPaystackScript();
-      }
+      try {
+        // Always initialize on the server first so catalog prices, stock, coupons,
+        // delivery fees, and vendor subaccount splits are enforced authoritatively.
+        const initRes = await apiPost<any>(`/storefront/${handle}/initialize-paystack`, payload);
 
-      if (!isReady || !window.PaystackPop) {
-        // Fallback: If inline popup script failed to load (blocked by adblocker / privacy extension),
-        // try backend initialization with hosted redirect fallback
-        toast("Paystack popup unavailable. Connecting to secure hosted gateway...");
-        try {
-          const initRes = await apiPost<any>(`/storefront/${handle}/initialize-paystack`, {
-            ...payload,
-            amount: grandTotal,
-          });
-
-          if (initRes?.authorization_url) {
-            sessionStorage.setItem(
-              `pending_order_${handle}`,
-              JSON.stringify({ payload, reference: initRes.reference, totalAmount: grandTotal })
-            );
-            window.location.href = initRes.authorization_url;
-            return;
-          }
-        } catch (initErr) {
-          console.error("Paystack server init fallback error:", initErr);
+        if (!initRes?.access_code && !initRes?.authorization_url) {
+          throw new Error("Could not initialize Paystack checkout session");
         }
 
-        toast.error(
-          "Could not initialize Paystack popup (often blocked by ad blockers or privacy extensions). Please try WhatsApp checkout or disable blockers."
+        const verifiedTotal = initRes.totalAmount ?? grandTotal;
+        const initReference = initRes.reference;
+
+        // Store pending payload in case Paystack falls back to hosted redirect
+        sessionStorage.setItem(
+          `pending_order_${handle}`,
+          JSON.stringify({ payload, reference: initReference, totalAmount: verifiedTotal })
         );
-        setLoading(false);
-        setOrderProcessingState("idle");
-        return;
-      }
 
-      const transactionRef = `VEN_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+        setOrderProcessingState("awaiting_payment");
 
-      try {
-        const handler = window.PaystackPop.setup({
-          key: paystackKey,
-          email: sanitizedEmail,
-          amount: amountInKobo,
-          currency: "NGN",
-          ref: transactionRef,
-          metadata: {
-            custom_fields: [
-              { display_name: "Customer Name", variable_name: "customer_name", value: formData.name },
-              { display_name: "Customer Phone", variable_name: "customer_phone", value: formData.phone },
-              { display_name: "Store Handle", variable_name: "store_handle", value: handle },
-            ],
-          },
-          callback: async (response: any) => {
+        await resumeTransaction({
+          accessCode: initRes.access_code,
+          authorizationUrl: initRes.authorization_url,
+          onSuccess: async (response) => {
+            const finalRef = response.reference || initReference;
             setOrderProcessingState("verifying");
             try {
               const res = await apiPost<any>(`/storefront/${handle}/orders`, {
                 ...payload,
-                paymentReference: response.reference || transactionRef,
+                paymentReference: finalRef,
               });
 
+              sessionStorage.removeItem(`pending_order_${handle}`);
               clearCart();
               toast.success("Payment successful! Your order has been placed.");
               setConfirmedOrder({
                 orderId: res?.orderId || res?._id || "CONFIRMED",
-                totalAmount: grandTotal,
-                paymentReference: response.reference || transactionRef,
+                totalAmount: res?.totalAmount ?? verifiedTotal,
+                paymentReference: finalRef,
                 customerName: formData.name,
                 customerPhone: formData.phone,
                 deliveryAddress: payload.deliveryAddress,
@@ -436,7 +379,7 @@ export default function StorefrontCheckout({
               toast.error(
                 err.message ||
                   "Payment confirmed, but failed to save order record. Please contact the boutique with reference: " +
-                    (response.reference || transactionRef)
+                    finalRef
               );
               setOrderProcessingState("idle");
             } finally {
@@ -448,37 +391,18 @@ export default function StorefrontCheckout({
             setOrderProcessingState("idle");
             toast("Payment window closed");
           },
+          onError: (err) => {
+            toast.error(err.message || "Failed to launch Paystack payment window");
+            setLoading(false);
+            setOrderProcessingState("idle");
+          },
         });
-
-        if (!handler || typeof handler.openIframe !== "function") {
-          throw new Error("Paystack popup could not be initialized");
-        }
-
-        handler.openIframe();
-        setOrderProcessingState("awaiting_payment");
-      } catch (popupErr: any) {
-        console.error("[Paystack Setup Error]", popupErr);
-        toast.error(popupErr.message || "Failed to open Paystack payment modal.");
-
-        // Attempt hosted checkout redirect as fallback
-        try {
-          const initRes = await apiPost<any>(`/storefront/${handle}/initialize-paystack`, {
-            ...payload,
-            amount: grandTotal,
-          });
-
-          if (initRes?.authorization_url) {
-            sessionStorage.setItem(
-              `pending_order_${handle}`,
-              JSON.stringify({ payload, reference: initRes.reference, totalAmount: grandTotal })
-            );
-            window.location.href = initRes.authorization_url;
-            return;
-          }
-        } catch {
-          // Fallback failed
-        }
-
+      } catch (initErr: any) {
+        console.error("[Paystack Init Error]", initErr);
+        toast.error(
+          initErr?.message ||
+            "Could not initialize Paystack checkout. Please try again or use WhatsApp checkout."
+        );
         setLoading(false);
         setOrderProcessingState("idle");
       }
@@ -517,13 +441,7 @@ export default function StorefrontCheckout({
         toast.success("Order placed successfully! Redirecting to WhatsApp...");
 
         if (whatsappPhone) {
-          const cleanPhone = whatsappPhone.replace(/\D/g, "");
-          const formattedPhone = cleanPhone.startsWith("0")
-            ? `234${cleanPhone.slice(1)}`
-            : cleanPhone;
-          window.location.href = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(
-            message
-          )}`;
+          window.location.href = buildWhatsAppLink(whatsappPhone, message);
         } else {
           setConfirmedOrder({
             orderId: orderRes?.orderId || orderRes?._id || "CONFIRMED",
@@ -615,17 +533,14 @@ export default function StorefrontCheckout({
           <div className="pt-2 flex flex-col sm:flex-row gap-3">
             {whatsappPhone && (
               <a
-                href={`https://wa.me/${
-                  whatsappPhone.replace(/\D/g, "").startsWith("0")
-                    ? `234${whatsappPhone.replace(/\D/g, "").slice(1)}`
-                    : whatsappPhone.replace(/\D/g, "")
-                }?text=${encodeURIComponent(
+                href={buildWhatsAppLink(
+                  whatsappPhone,
                   `Hello ${vendorData?.businessName || "Store"}! I just placed Order #${String(
                     confirmedOrder.orderId
                   ).slice(-6).toUpperCase()}${
                     confirmedOrder.paymentReference ? ` (Ref: ${confirmedOrder.paymentReference})` : ""
                   } for ${formatCurrency(confirmedOrder.totalAmount)}. Looking forward to confirmation!`
-                )}`}
+                )}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex-1 inline-flex items-center justify-center gap-2 py-3.5 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider transition-colors shadow-xs"
@@ -760,7 +675,7 @@ export default function StorefrontCheckout({
                         placeholder="Ada Obi"
                         value={formData.name}
                         onChange={(e) => handleFieldChange("name", e.target.value)}
-                        className={`w-full bg-transparent border-b py-2.5 text-sm outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 transition-colors ${
+                        className={`w-full bg-transparent border-b py-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-stone-900/20 rounded-xs transition-colors ${
                           errors.name
                             ? "border-rose-500"
                             : "border-stone-300 focus:border-stone-900"
@@ -783,7 +698,7 @@ export default function StorefrontCheckout({
                         placeholder="hello@example.com"
                         value={formData.email}
                         onChange={(e) => handleFieldChange("email", e.target.value)}
-                        className={`w-full bg-transparent border-b py-2.5 text-sm outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 transition-colors ${
+                        className={`w-full bg-transparent border-b py-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-stone-900/20 rounded-xs transition-colors ${
                           errors.email
                             ? "border-rose-500"
                             : "border-stone-300 focus:border-stone-900"
@@ -806,7 +721,7 @@ export default function StorefrontCheckout({
                         placeholder="+234 800 000 0000"
                         value={formData.phone}
                         onChange={(e) => handleFieldChange("phone", e.target.value)}
-                        className={`w-full bg-transparent border-b py-2.5 text-sm outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 transition-colors ${
+                        className={`w-full bg-transparent border-b py-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-stone-900/20 rounded-xs transition-colors ${
                           errors.phone
                             ? "border-rose-500"
                             : "border-stone-300 focus:border-stone-900"
@@ -1198,18 +1113,61 @@ export default function StorefrontCheckout({
                         {item.name}
                       </h4>
                       <p className="text-xs text-stone-500 truncate">
-                        {item.variantLabel} • Qty {item.quantity}
+                        {item.variantLabel}
                       </p>
-                      <p className="text-xs font-bold text-gray-900 mt-1">
-                        {formatCurrency(item.price * item.quantity)}
-                      </p>
+                      <div className="flex items-center justify-between gap-2 mt-1.5">
+                        <div className="inline-flex items-center border border-stone-200 rounded-lg bg-stone-50">
+                          <button
+                            type="button"
+                            disabled={loading || item.quantity <= 1}
+                            onClick={() =>
+                              updateQuantity(
+                                item.productId,
+                                item.variantId,
+                                item.quantity - 1
+                              )
+                            }
+                            aria-label={`Decrease quantity of ${item.name}`}
+                            className="p-1 text-stone-600 hover:text-gray-950 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Minus size={12} />
+                          </button>
+                          <span className="px-2 text-xs font-semibold text-gray-900 tabular-nums">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              loading ||
+                              (typeof item.maxStock === "number" &&
+                                item.maxStock > 0 &&
+                                item.quantity >= item.maxStock)
+                            }
+                            onClick={() =>
+                              updateQuantity(
+                                item.productId,
+                                item.variantId,
+                                item.quantity + 1
+                              )
+                            }
+                            aria-label={`Increase quantity of ${item.name}`}
+                            className="p-1 text-stone-600 hover:text-gray-950 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
+                        <p className="text-xs font-bold text-gray-900">
+                          {formatCurrency(item.price * item.quantity)}
+                        </p>
+                      </div>
                     </div>
 
                     <button
                       type="button"
                       disabled={loading}
                       onClick={() => removeItem(item.productId, item.variantId)}
-                      className="p-1.5 text-stone-300 hover:text-rose-600 transition-colors disabled:opacity-40"
+                      className="p-1.5 text-stone-400 hover:text-rose-600 transition-colors disabled:opacity-40 cursor-pointer"
+                      aria-label={`Remove ${item.name}`}
                       title="Remove item"
                     >
                       <Trash2 size={16} />
@@ -1241,7 +1199,7 @@ export default function StorefrontCheckout({
                       placeholder="Coupon Code"
                       value={couponInput}
                       onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                      className="flex-1 bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs uppercase font-medium outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 focus:border-stone-400 transition-colors"
+                      className="flex-1 bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs uppercase font-medium outline-none focus-visible:ring-2 focus-visible:ring-stone-900/20 focus:border-stone-400 transition-colors"
                     />
                     <button
                       type="submit"

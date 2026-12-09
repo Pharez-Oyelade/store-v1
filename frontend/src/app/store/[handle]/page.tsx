@@ -107,10 +107,14 @@ async function getVendorProducts(handle: string): Promise<ProductItem[]> {
 
 export default async function StorefrontPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ handle: string }>;
+  searchParams?: Promise<{ preview?: string }>;
 }) {
   const { handle } = await params;
+  const resolvedSearchParams = searchParams ? await searchParams : {};
+  const isPreview = resolvedSearchParams?.preview === "true";
   const [vendor, products] = await Promise.all([
     getVendorInfo(handle),
     getVendorProducts(handle),
@@ -129,6 +133,11 @@ export default async function StorefrontPage({
   if (isBespokeOnly) {
     return (
       <div className="min-h-screen space-y-12 pb-20">
+        {isPreview && (
+          <div className="bg-amber-900 text-amber-50 text-xs font-semibold text-center py-2 px-4">
+            Storefront Preview Mode — Changes reflect your live settings.
+          </div>
+        )}
         <BespokeTailorView vendor={vendor} handle={handle} />
         <StyleLookbookGrid
           handle={handle}
@@ -173,6 +182,11 @@ export default async function StorefrontPage({
 
   return (
     <div className="min-h-screen pb-20 space-y-12">
+      {isPreview && (
+        <div className="bg-amber-900 text-amber-50 text-xs font-semibold text-center py-2 px-4">
+          Storefront Preview Mode — Changes reflect your live settings.
+        </div>
+      )}
       {/* ── Section 1: Hero Section ────────────────────────── */}
       <section className="relative overflow-hidden bg-[#FAF8F5] border-b border-stone-200/80">
         {/* Banner Image or Warm Plain Background */}

@@ -9,26 +9,37 @@ import {
 } from "../controllers/supplier.controller.js";
 import { protect } from "../middleware/protect.js";
 import { requireRole } from "../middleware/rbac.middleware.js";
-
+import { checkIdempotency } from "../middleware/idempotency.middleware.js";
 import {
   requireMinPlan,
   checkSupplierLimit,
 } from "../middleware/subscriptionGating.middleware.js";
+import {
+  createSupplierValidators,
+  updateSupplierValidators,
+} from "../validators/supplier.validators.js";
+import { validate } from "../validators/auth.validators.js";
 
 const supplierRouter = Router();
 
 supplierRouter.use(
   protect,
   requireRole("owner", "manager"),
-  requireMinPlan("stitch", "Supplier & Material Debt Management")
+  requireMinPlan("stitch", "Supplier & Material Debt Management"),
+  checkIdempotency
 );
 
 supplierRouter.get("/summary", getSupplierSummary);
 supplierRouter.get("/", getSuppliers);
-supplierRouter.post("/", checkSupplierLimit, createSupplier);
+supplierRouter.post(
+  "/",
+  checkSupplierLimit,
+  createSupplierValidators,
+  validate,
+  createSupplier
+);
 supplierRouter.get("/:id", getSupplier);
-supplierRouter.put("/:id", updateSupplier);
+supplierRouter.put("/:id", updateSupplierValidators, validate, updateSupplier);
 supplierRouter.delete("/:id", deleteSupplier);
 
 export default supplierRouter;
-

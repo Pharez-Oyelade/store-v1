@@ -5,8 +5,9 @@ import Vendor from "../models/vendorModel.js";
  */
 const normalizePhone = (phone) => {
   if (!phone) return "";
-  const cleaned = String(phone).trim();
-  return cleaned.startsWith("0") ? `234${cleaned.slice(1)}` : cleaned.replace(/^\+/, "");
+  const digits = String(phone).replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.startsWith("0") ? `234${digits.slice(1)}` : digits;
 };
 
 /**

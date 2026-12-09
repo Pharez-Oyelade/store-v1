@@ -122,7 +122,7 @@ export default function VariantOptionsInline({
   const [editingCustomIndex, setEditingCustomIndex] = useState<number | null>(
     null,
   );
-  const [customNameInput, setCustomNameInput] = useState("");
+  const [nameErrorIndex, setNameErrorIndex] = useState<number | null>(null);
 
   // Get autocomplete options for a dimension name
   function getAutocompleteOptions(dimName: string): string[] {
@@ -164,16 +164,35 @@ export default function VariantOptionsInline({
     onChange(dimensions.filter((_, i) => i !== index));
   }
 
-  // Change option name (e.g. from Size to Color)
+  // Change option name (allow typing/clearing freely, guard duplicates)
   function handleNameChange(index: number, newName: string) {
-    const trimmed = newName.trim();
-    if (!trimmed) return;
-
+    const lower = newName.trim().toLowerCase();
+    const isDuplicate =
+      lower.length > 0 &&
+      dimensions.some(
+        (d, i) => i !== index && d.name.trim().toLowerCase() === lower,
+      );
+    if (isDuplicate) {
+      setNameErrorIndex(index);
+      return;
+    }
+    setNameErrorIndex(null);
     onChange(
       dimensions.map((dim, i) =>
-        i === index ? { ...dim, name: trimmed } : dim,
+        i === index ? { ...dim, name: newName } : dim,
       ),
     );
+  }
+
+  function finishCustomNameEdit(index: number) {
+    const current = dimensions[index]?.name?.trim() || "";
+    if (!current) {
+      handleNameChange(index, `Option ${index + 1}`);
+    } else if (current !== dimensions[index]?.name) {
+      handleNameChange(index, current);
+    }
+    setNameErrorIndex(null);
+    setEditingCustomIndex(null);
   }
 
   // Update option values (from CreatableTagInput)
@@ -259,27 +278,40 @@ export default function VariantOptionsInline({
                   </span>
 
                   {/* Standard Dropdown or Custom Input */}
-                  {editingCustomIndex === index ||
-                  (!isStandardName && dim.name) ? (
-                    <div className="flex items-center gap-1.5 flex-1 max-w-xs">
-                      <input
-                        type="text"
-                        value={dim.name}
-                        onChange={(e) =>
-                          handleNameChange(index, e.target.value)
-                        }
-                        placeholder="Option name (e.g. Material)"
-                        className="h-8 w-full rounded-md border border-gray-300 bg-white px-2.5 text-xs font-medium text-gray-900 focus:border-brand-500 focus:outline-none"
-                        autoFocus
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setEditingCustomIndex(null)}
-                        className="rounded-md border border-gray-200 bg-white p-1.5 text-gray-500 hover:text-gray-700"
-                        title="Done"
-                      >
-                        <Check className="size-3.5 text-emerald-600" />
-                      </button>
+                  {editingCustomIndex === index || !isStandardName ? (
+                    <div className="flex flex-col gap-1 flex-1 max-w-xs">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={dim.name}
+                          onChange={(e) =>
+                            handleNameChange(index, e.target.value)
+                          }
+                          onBlur={() => finishCustomNameEdit(index)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              finishCustomNameEdit(index);
+                            }
+                          }}
+                          placeholder="Option name (e.g. Material)"
+                          className="h-8 w-full rounded-md border border-gray-300 bg-white px-2.5 text-xs font-medium text-gray-900 focus:border-brand-500 focus:outline-none"
+                          autoFocus={editingCustomIndex === index}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => finishCustomNameEdit(index)}
+                          className="rounded-md border border-gray-200 bg-white p-1.5 text-gray-500 hover:text-gray-700"
+                          title="Done"
+                        >
+                          <Check className="size-3.5 text-emerald-600" />
+                        </button>
+                      </div>
+                      {nameErrorIndex === index && (
+                        <span className="text-[11px] text-error-600">
+                          That option name is already used.
+                        </span>
+                      )}
                     </div>
                   ) : (
                     <div className="flex items-center gap-1.5">
@@ -289,17 +321,31 @@ export default function VariantOptionsInline({
                           const val = e.target.value;
                           if (val === "custom") {
                             setEditingCustomIndex(index);
+                            handleNameChange(index, "");
                           } else {
                             handleNameChange(index, val);
                           }
                         }}
                         className="h-8 rounded-md border border-gray-300 bg-white px-2.5 text-xs font-semibold text-gray-900 focus:border-brand-500 focus:outline-none cursor-pointer"
                       >
-                        {STANDARD_OPTION_NAMES.map((name) => (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        ))}
+                        {STANDARD_OPTION_NAMES.map((name) => {
+                          const usedElsewhere = dimensions.some(
+                            (d, i) =>
+                              i !== index &&
+                              d.name.trim().toLowerCase() ===
+                                name.toLowerCase(),
+                          );
+                          return (
+                            <option
+                              key={name}
+                              value={name}
+                              disabled={usedElsewhere}
+                            >
+                              {name}
+                              {usedElsewhere ? " (used)" : ""}
+                            </option>
+                          );
+                        })}
                         <option value="custom">+ Custom option...</option>
                       </select>
                     </div>

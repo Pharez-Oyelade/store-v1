@@ -131,6 +131,12 @@ export default function InvoiceDetailPage() {
       toast.error("Please enter a valid amount");
       return;
     }
+    if (amt > invoice.balanceDue) {
+      toast.error(
+        `Amount cannot exceed balance due (${formatCurrency(invoice.balanceDue)})`,
+      );
+      return;
+    }
 
     try {
       await recordPayment.mutateAsync({
@@ -537,7 +543,11 @@ export default function InvoiceDetailPage() {
               <p>
                 <span className="text-gray-400">Linked Order:</span>{" "}
                 <Link
-                  href={`/dashboard/orders`}
+                  href={`/dashboard/orders/${
+                    typeof invoice.order === "object"
+                      ? (invoice.order as { _id: string })._id
+                      : invoice.order
+                  }`}
                   className="text-brand-600 font-semibold hover:underline"
                 >
                   View Order
@@ -548,7 +558,11 @@ export default function InvoiceDetailPage() {
               <p>
                 <span className="text-gray-400">Linked Bespoke Demand:</span>{" "}
                 <Link
-                  href={`/dashboard/demands`}
+                  href={`/dashboard/demands/${
+                    typeof invoice.customRequest === "object"
+                      ? (invoice.customRequest as { _id: string })._id
+                      : invoice.customRequest
+                  }`}
                   className="text-brand-600 font-semibold hover:underline"
                 >
                   View Bespoke Demand
@@ -628,10 +642,15 @@ export default function InvoiceDetailPage() {
                     <span className="font-bold text-gray-900">
                       {formatCurrency(pmt.amount)}
                     </span>
-                    <span className="text-[10px] px-2 py-0.2 rounded-full font-bold bg-emerald-100 text-emerald-800 uppercase">
-                      {pmt.verifiedBy === "paystack"
-                        ? "Paystack Online"
-                        : "Manual POS/Cash"}
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 uppercase">
+                      {(() => {
+                        const ch = String(pmt.channel || "");
+                        if (pmt.verifiedBy === "paystack") return "Paystack Online";
+                        if (ch === "bank_transfer" || ch === "manual_transfer") return "Bank Transfer";
+                        if (ch === "cash") return "Cash";
+                        if (ch === "pos") return "POS";
+                        return ch ? ch.replaceAll("_", " ") : "Manual Payment";
+                      })()}
                     </span>
                   </div>
                   <p className="text-[11px] text-gray-400 mt-0.5">

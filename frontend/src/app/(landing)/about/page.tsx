@@ -20,7 +20,7 @@ import {
   Globe,
 } from "lucide-react";
 
-const page = () => {
+const AboutPage = () => {
   return (
     <div className="relative overflow-hidden bg-surface-base text-gray-900 pb-20">
       {/* Background blobs for premium glassmorphism aesthetic */}
@@ -75,15 +75,17 @@ const page = () => {
               transition={{ delay: 0.3, duration: 0.5 }}
               className="flex flex-wrap gap-4 pt-2"
             >
-              <Link href="/login">
-                <Button variant="primary" size="large">
-                  Join Vendra Today
-                </Button>
+              <Link
+                href="/register"
+                className="inline-flex h-12 items-center justify-center rounded-md bg-brand-700 px-6 text-base font-medium text-white shadow-sm transition-colors hover:bg-brand-800"
+              >
+                Join Vendra Today
               </Link>
-              <Link href="#story">
-                <Button variant="outline" size="large">
-                  Read Our Story
-                </Button>
+              <Link
+                href="#story"
+                className="inline-flex h-12 items-center justify-center rounded-md border border-gray-300 bg-transparent px-6 text-base font-medium text-gray-700 transition-colors hover:bg-gray-50"
+              >
+                Read Our Story
               </Link>
             </motion.div>
           </div>
@@ -375,72 +377,64 @@ const page = () => {
           </h2>
         </div>
 
-        <div className="relative border-l border-gray-200 ml-4 md:ml-1/2 md:translate-x-[-0.5px] space-y-12">
+        <div className="relative mx-auto max-w-3xl border-l-2 border-gray-200 pl-8 space-y-10">
           {/* Milestone 1 */}
-          <div className="relative pl-8 md:pl-0 md:w-1/2 md:ml-auto md:text-left md:even:mr-auto md:even:ml-0 md:even:text-right">
-            <div className="absolute left-[-6px] top-1.5 md:left-auto md:right-[-6px] md:group-even:left-[-6px] w-3 h-3 rounded-full bg-brand-600" />
-            <div className="md:pr-8 md:even:pl-8 md:even:pr-0">
-              <span className="bg-brand-100 text-brand-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
-                January 2026
-              </span>
-              <h3 className="text-lg font-bold text-gray-900 mt-2">
-                The Seed Idea
-              </h3>
-              <p className="text-gray-600 text-sm mt-1">
-                Started building after conducting research interviews with local
-                designers.
-              </p>
-            </div>
+          <div className="relative">
+            <div className="absolute -left-[39px] top-1.5 w-3.5 h-3.5 rounded-full bg-brand-600 ring-4 ring-white" />
+            <span className="bg-brand-100 text-brand-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
+              January 2026
+            </span>
+            <h3 className="text-lg font-bold text-gray-900 mt-2">
+              The Seed Idea
+            </h3>
+            <p className="text-gray-600 text-sm mt-1">
+              Started building after conducting research interviews with local
+              designers.
+            </p>
           </div>
 
           {/* Milestone 2 */}
-          <div className="relative pl-8 md:pl-0 md:w-1/2 md:mr-auto md:text-right">
-            <div className="absolute left-[-6px] top-1.5 md:left-auto md:left-[-6px] w-3 h-3 rounded-full bg-accent-500" />
-            <div className="md:pl-8">
-              <span className="bg-accent-100 text-accent-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
-                September, 2026
-              </span>
-              <h3 className="text-lg font-bold text-gray-900 mt-2">
-                Beta Launch
-              </h3>
-              <p className="text-gray-600 text-sm mt-1">
-                Released prototype to fashion brands.
-              </p>
-            </div>
+          <div className="relative">
+            <div className="absolute -left-[39px] top-1.5 w-3.5 h-3.5 rounded-full bg-accent-500 ring-4 ring-white" />
+            <span className="bg-accent-100 text-accent-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
+              September 2026
+            </span>
+            <h3 className="text-lg font-bold text-gray-900 mt-2">
+              Beta Launch
+            </h3>
+            <p className="text-gray-600 text-sm mt-1">
+              Released prototype to fashion brands.
+            </p>
           </div>
 
           {/* Milestone 3 */}
-          <div className="relative pl-8 md:pl-0 md:w-1/2 md:ml-auto md:text-left">
-            <div className="absolute left-[-6px] top-1.5 md:left-auto md:right-[-6px] w-3 h-3 rounded-full bg-emerald-500" />
-            <div className="md:pr-8">
-              <span className="bg-emerald-100 text-emerald-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
-                October 2026
-              </span>
-              <h3 className="text-lg font-bold text-gray-900 mt-2">
-                Vendra v1.0 Release
-              </h3>
-              <p className="text-gray-600 text-sm mt-1">
-                Launched full package including custom shareable Storefront
-                links, multi-currency display, and automated SMS alerts.
-              </p>
-            </div>
+          <div className="relative">
+            <div className="absolute -left-[39px] top-1.5 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-4 ring-white" />
+            <span className="bg-emerald-100 text-emerald-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
+              October 2026
+            </span>
+            <h3 className="text-lg font-bold text-gray-900 mt-2">
+              Vendra v1.0 Release
+            </h3>
+            <p className="text-gray-600 text-sm mt-1">
+              Launched full package including custom shareable Storefront links,
+              live Paystack invoicing, and automated WhatsApp workflows.
+            </p>
           </div>
 
           {/* Milestone 4 */}
-          <div className="relative pl-8 md:pl-0 md:w-1/2 md:mr-auto md:text-right">
-            <div className="absolute left-[-6px] top-1.5 md:left-auto md:left-[-6px] w-3 h-3 rounded-full bg-brand-500" />
-            <div className="md:pl-8">
-              <span className="bg-brand-100 text-brand-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
-                Today
-              </span>
-              <h3 className="text-lg font-bold text-gray-900 mt-2">
-                Slowing Down DM Mess Nationwide
-              </h3>
-              <p className="text-gray-600 text-sm mt-1">
-                Now serving thousands of designers across Lagos, Abuja, Port
-                Harcourt, and looking forward to scaling West Africa.
-              </p>
-            </div>
+          <div className="relative">
+            <div className="absolute -left-[39px] top-1.5 w-3.5 h-3.5 rounded-full bg-brand-500 ring-4 ring-white" />
+            <span className="bg-brand-100 text-brand-700 text-xs px-2.5 py-0.5 rounded-full font-semibold">
+              Today
+            </span>
+            <h3 className="text-lg font-bold text-gray-900 mt-2">
+              Slowing Down DM Mess Nationwide
+            </h3>
+            <p className="text-gray-600 text-sm mt-1">
+              Built for fashion creators across Lagos, Abuja, Ibadan, and Port
+              Harcourt, with sights set on scaling across West Africa.
+            </p>
           </div>
         </div>
       </section>
@@ -591,23 +585,17 @@ const page = () => {
             fashion business with Vendra today.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center pt-4">
-            <Link href="/login">
-              <Button
-                variant="primary"
-                className="bg-accent-500 hover:bg-accent-600 text-brand-950 border-none font-bold"
-                size="large"
-              >
-                Get Started Now
-              </Button>
+            <Link
+              href="/register"
+              className="inline-flex h-12 items-center justify-center rounded-md bg-accent-500 px-6 text-base font-bold text-brand-950 transition-colors hover:bg-accent-600"
+            >
+              Get Started Now
             </Link>
-            <Link href="/pricing">
-              <Button
-                variant="outline"
-                className="border-white text-white hover:bg-white/10"
-                size="large"
-              >
-                View Pricing Plan
-              </Button>
+            <Link
+              href="/pricing"
+              className="inline-flex h-12 items-center justify-center rounded-md border border-white px-6 text-base font-medium text-white transition-colors hover:bg-white/10"
+            >
+              View Pricing Plan
             </Link>
           </div>
         </motion.div>
@@ -616,4 +604,4 @@ const page = () => {
   );
 };
 
-export default page;
+export default AboutPage;

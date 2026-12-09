@@ -169,6 +169,7 @@ export default function RegisterPage() {
     defaultValues: {
       businessType: "ready_to_wear",
       email: "",
+      state: "",
       area: "",
     },
   });
@@ -282,7 +283,7 @@ export default function RegisterPage() {
 
             <div>
               <Input
-                label="store Handle"
+                label="Store Handle"
                 placeholder="eris-fashion-house"
                 helper="Your storefront URL: tryvendra.ng/store/your-handle"
                 error={errors.handle?.message}
@@ -425,7 +426,7 @@ export default function RegisterPage() {
             </div>
 
             <Input
-              label="WhatsApp / PhoneNumber"
+              label="WhatsApp / Phone Number"
               type="tel"
               placeholder="08012345678"
               helper="Input WhatsApp number to use Vendra Assistant"
@@ -448,11 +449,10 @@ export default function RegisterPage() {
         {currentStep === 2 && (
           <div className="space-y-4">
             <Select
-              label="state"
+              label="State"
               options={nigerianStates}
               placeholder="Select your state"
               error={errors.state?.message}
-              defaultValue="Select state"
               {...register("state")}
             />
 
@@ -471,8 +471,8 @@ export default function RegisterPage() {
               {...register("area")}
             />
 
-            <div className="bg-brand-50 border border-brand-200 rounded-lg p-3 text-sm text-brnad-700">
-              Your location helps buyers nearby discover ypur store
+            <div className="bg-brand-50 border border-brand-200 rounded-lg p-3 text-sm text-brand-700">
+              Your location helps buyers nearby discover your store
             </div>
           </div>
         )}

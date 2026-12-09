@@ -14,6 +14,8 @@ const AUDIT_ACTIONS = [
   "vendor_suspended",
   "vendor_activated",
   "vendor_subscription_changed",
+  "vendor_email_sent",
+  "segment_email_broadcast",
   "announcement_created",
   "announcement_updated",
   "announcement_deleted",

@@ -3,30 +3,14 @@ import type { NextRequest } from "next/server";
 import { jwtVerify } from "jose";
 import { isPathAllowedForRole, getRoleHomePath } from "@/lib/rbac";
 
-/*
- * The name of the auth cookie set by our backend.
- * Must match the cookie name in the backend auth controller.
- */
 const AUTH_COOKIE = "access_token";
-
-/*
- * Routes that require authentication to access on the main platform.
- */
 const PROTECTED_PATHS = ["/dashboard", "/admin"];
-
-/*
- * Routes that should redirect AWAY if the user IS authenticated.
- */
 const AUTH_PATHS = ["/login", "/register"];
-
-/*
- * Routes that require admin role specifically.
- */
 const ADMIN_PATHS = ["/admin"];
 
-/*
- * Reserved platform subdomains that should never be treated as vendor boutique handles.
- */
+const STATIC_EXT_REGEX =
+  /\.(?:ico|png|jpg|jpeg|gif|webp|svg|css|js|mjs|map|woff2?|ttf|eot|mp4|webm|json|xml|txt|webmanifest)$/i;
+
 const RESERVED_SUBDOMAINS = new Set([
   "www",
   "api",
@@ -42,9 +26,6 @@ const RESERVED_SUBDOMAINS = new Set([
   "auth",
 ]);
 
-/*
- * Primary domains of the Vendra platform.
- */
 const MAIN_DOMAINS = new Set([
   "tryvendra.ng",
   "vendra.ng",
@@ -52,16 +33,54 @@ const MAIN_DOMAINS = new Set([
   "127.0.0.1",
 ]);
 
+function matchesPrefix(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+function resolveMiddlewareApiUrl(): string {
+  const raw =
+    process.env.BACKEND_INTERNAL_URL ||
+    (process.env.NEXT_PUBLIC_API_URL &&
+    !process.env.NEXT_PUBLIC_API_URL.startsWith("/")
+      ? process.env.NEXT_PUBLIC_API_URL
+      : "") ||
+    "http://127.0.0.1:5000/api";
+  return `${raw.replace(/\/api\/?$/, "").replace(/\/$/, "")}/api`;
+}
+
+function getMainPlatformOrigin(hostname: string, requestUrl: string): string {
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) {
+    const u = new URL(requestUrl);
+    return `${u.protocol}//localhost${u.port ? `:${u.port}` : ""}`;
+  }
+  return (process.env.NEXT_PUBLIC_FRONTEND_URL || "https://tryvendra.ng").replace(
+    /\/$/,
+    ""
+  );
+}
+
+function clearAuthCookie(response: NextResponse) {
+  response.cookies.set(AUTH_COOKIE, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+    maxAge: 0,
+    path: "/",
+  });
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  // 1. Bypass internal Next.js assets, API routes, public static files, and inactive splash
+  const isProtectedPath = PROTECTED_PATHS.some((p) => matchesPrefix(pathname, p));
+
+  // 1. Bypass internal Next.js assets, API routes, public static files (NEVER bypass protected paths just for containing a dot)
   if (
     pathname.startsWith("/api") ||
     pathname.startsWith("/_next") ||
     pathname.startsWith("/static") ||
     pathname === "/custom-domain-inactive" ||
-    pathname.includes(".")
+    (!isProtectedPath && STATIC_EXT_REGEX.test(pathname))
   ) {
     return NextResponse.next();
   }
@@ -77,7 +96,6 @@ export async function middleware(request: NextRequest) {
   let subdomain: string | null = null;
   let isCustomDomain = false;
 
-  // Localhost Subdomain support: e.g. amina.localhost
   if (hostname.endsWith(".localhost")) {
     const sub = hostname.replace(/\.localhost$/, "");
     if (!RESERVED_SUBDOMAINS.has(sub)) {
@@ -91,20 +109,22 @@ export async function middleware(request: NextRequest) {
         subdomain = sub;
       }
     }
-  } else if (!MAIN_DOMAINS.has(hostname) && !hostname.includes("vercel.app")) {
-    // External custom apex or subdomain (e.g. shop.aminacouture.com)
+  } else if (
+    !MAIN_DOMAINS.has(hostname) &&
+    !hostname.endsWith(".vercel.app") &&
+    hostname !== "vercel.app"
+  ) {
     isCustomDomain = true;
   }
 
-  // 3. Handle Vendor Subdomain Rewrites (e.g. amina.vendra.ng/products -> /store/amina/products)
+  // 3. Handle Vendor Subdomain Rewrites
   if (subdomain) {
-    // Prevent accessing dashboard/admin via vendor subdomains
-    if (pathname.startsWith("/dashboard") || pathname.startsWith("/admin")) {
-      return NextResponse.redirect(new URL(`https://tryvendra.ng${pathname}`, request.url));
+    if (isProtectedPath || matchesPrefix(pathname, "/login")) {
+      const origin = getMainPlatformOrigin(hostname, request.url);
+      return NextResponse.redirect(new URL(`${origin}${pathname}${search}`));
     }
 
-    // If pathname already starts with /store/[subdomain], pass through
-    if (pathname.startsWith(`/store/${subdomain}`)) {
+    if (matchesPrefix(pathname, `/store/${subdomain}`)) {
       return NextResponse.next();
     }
 
@@ -113,17 +133,21 @@ export async function middleware(request: NextRequest) {
     return NextResponse.rewrite(url);
   }
 
-  // 4. Handle Custom Domain Rewrites (e.g. shop.aminacouture.com/products -> /store/amina-couture/products)
+  // 4. Handle Custom Domain Rewrites
   if (isCustomDomain) {
-    if (pathname.startsWith("/dashboard") || pathname.startsWith("/admin")) {
-      return NextResponse.redirect(new URL(`https://tryvendra.ng${pathname}`, request.url));
+    if (isProtectedPath || matchesPrefix(pathname, "/login")) {
+      const origin = getMainPlatformOrigin(hostname, request.url);
+      return NextResponse.redirect(new URL(`${origin}${pathname}${search}`));
     }
 
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:5000/api";
+      const apiUrl = resolveMiddlewareApiUrl();
       const resolveRes = await fetch(
         `${apiUrl}/storefront/resolve-domain?domain=${encodeURIComponent(hostname)}`,
-        { next: { revalidate: 60 } }
+        {
+          next: { revalidate: 60 },
+          signal: AbortSignal.timeout(4000),
+        }
       );
 
       if (resolveRes.ok) {
@@ -139,7 +163,6 @@ export async function middleware(request: NextRequest) {
       console.error("[Middleware] Custom domain resolution failed:", e);
     }
 
-    // If unverified, inactive, or not found, rewrite to inactive domain splash
     const splashUrl = request.nextUrl.clone();
     splashUrl.pathname = "/custom-domain-inactive";
     splashUrl.searchParams.set("domain", hostname);
@@ -150,15 +173,13 @@ export async function middleware(request: NextRequest) {
   const token = request.cookies.get(AUTH_COOKIE);
   const isAuthenticated = Boolean(token?.value);
 
-  const isProtectedRoute = PROTECTED_PATHS.some((path) =>
-    pathname.startsWith(path)
-  );
-  const isAuthRoute = AUTH_PATHS.some((path) => pathname.startsWith(path));
-  const isAdminRoute = ADMIN_PATHS.some((path) => pathname.startsWith(path));
+  const isAuthRoute = AUTH_PATHS.some((p) => matchesPrefix(pathname, p));
+  const isAdminRoute = ADMIN_PATHS.some((p) => matchesPrefix(pathname, p));
+  const fullReturnPath = pathname + (search || "");
 
-  if (isProtectedRoute && !isAuthenticated) {
+  if (isProtectedPath && !isAuthenticated) {
     const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("from", pathname);
+    loginUrl.searchParams.set("from", fullReturnPath);
     return NextResponse.redirect(loginUrl);
   }
 
@@ -168,7 +189,7 @@ export async function middleware(request: NextRequest) {
       try {
         const secret = new TextEncoder().encode(jwtSecret);
         const { payload } = await jwtVerify(token.value, secret);
-        if (payload.role === "admin") {
+        if (payload.role === "admin" && !payload.isTeamMember) {
           return NextResponse.redirect(new URL("/admin", request.url));
         }
         const userRole =
@@ -179,7 +200,7 @@ export async function middleware(request: NextRequest) {
         );
       } catch {
         const response = NextResponse.next();
-        response.cookies.delete(AUTH_COOKIE);
+        clearAuthCookie(response);
         return response;
       }
     }
@@ -189,36 +210,34 @@ export async function middleware(request: NextRequest) {
   if (isAdminRoute && isAuthenticated && token?.value) {
     const jwtSecret = process.env.JWT_SECRET;
     if (!jwtSecret) {
-      const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("from", pathname);
-      return NextResponse.redirect(loginUrl);
+      console.error("[Middleware] JWT_SECRET is missing; cannot verify admin token.");
+      return NextResponse.next();
     }
 
     try {
       const secret = new TextEncoder().encode(jwtSecret);
       const { payload } = await jwtVerify(token.value, secret);
 
-      if (payload.role !== "admin") {
+      if (payload.role !== "admin" || payload.isTeamMember) {
         const dashboardUrl = new URL("/dashboard", request.url);
         dashboardUrl.searchParams.set("unauthorized", "admin");
         return NextResponse.redirect(dashboardUrl);
       }
     } catch {
       const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("from", pathname);
+      loginUrl.searchParams.set("from", fullReturnPath);
       loginUrl.searchParams.set("expired", "1");
       const response = NextResponse.redirect(loginUrl);
-      response.cookies.delete(AUTH_COOKIE);
+      clearAuthCookie(response);
       return response;
     }
   }
 
-  if (pathname.startsWith("/dashboard") && isAuthenticated && token?.value) {
+  if (matchesPrefix(pathname, "/dashboard") && isAuthenticated && token?.value) {
     const jwtSecret = process.env.JWT_SECRET;
     if (!jwtSecret) {
-      const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("from", pathname);
-      return NextResponse.redirect(loginUrl);
+      console.error("[Middleware] JWT_SECRET is missing; delegating auth check to backend.");
+      return NextResponse.next();
     }
 
     try {
@@ -237,16 +256,14 @@ export async function middleware(request: NextRequest) {
         }
         return NextResponse.redirect(redirectUrl);
       }
-    } catch (err: any) {
-      console.error(
-        `[Middleware] Dashboard JWT verification failed for ${pathname}:`,
-        err?.message || err
-      );
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(`[Middleware] Dashboard JWT verification failed for ${pathname}:`, errMsg);
       const loginUrl = new URL("/login", request.url);
-      loginUrl.searchParams.set("from", pathname);
+      loginUrl.searchParams.set("from", fullReturnPath);
       loginUrl.searchParams.set("expired", "1");
       const response = NextResponse.redirect(loginUrl);
-      response.cookies.delete(AUTH_COOKIE);
+      clearAuthCookie(response);
       return response;
     }
   }

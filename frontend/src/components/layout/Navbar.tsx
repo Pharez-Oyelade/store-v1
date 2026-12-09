@@ -128,12 +128,13 @@ const Navbar = () => {
             </ul>
 
             {/* CTA */}
-            <Link href={isClientAuthenticated ? "/dashboard" : "/register"}>
-              <Button variant="primary" size="small">
-                {isClientAuthenticated
-                  ? vendor?.businessName || "Dashboard"
-                  : "Get Started"}
-              </Button>
+            <Link
+              href={isClientAuthenticated ? "/dashboard" : "/register"}
+              className="inline-flex h-8 items-center justify-center rounded-md bg-brand-700 px-3 text-xs font-medium text-white shadow-sm transition-colors hover:bg-brand-800"
+            >
+              {isClientAuthenticated
+                ? vendor?.businessName || "Dashboard"
+                : "Get Started"}
             </Link>
 
             {/* MOBILE MENU TOGGLE */}
@@ -180,7 +181,9 @@ const Navbar = () => {
               Vend<span className="text-brand-700">ra</span>
             </span>
             <button
+              type="button"
               onClick={() => setIsMobileOpen(false)}
+              aria-label="Close navigation menu"
               className="p-2 rounded-md text-gray-500 hover:bg-gray-100"
             >
               <X size={20} />
@@ -188,7 +191,7 @@ const Navbar = () => {
           </div>
 
           {/* Links */}
-          <nav className="flex-1 overflow-y-auto p-5 sapce-y-1">
+          <nav className="flex-1 overflow-y-auto p-5 space-y-1">
             {navLinks.map((link) => (
               <Link
                 key={link.href}
@@ -212,17 +215,26 @@ const Navbar = () => {
           {/* Bottom CTAs */}
           <div className="p-5 border-t border-gray-100 space-y-3">
             {isClientAuthenticated ? (
-              <Button variant="primary" className="w-full">
-                <Link href="/dashboard">Go to Dashboard</Link>
-              </Button>
+              <Link
+                href="/dashboard"
+                className="flex h-10 w-full items-center justify-center rounded-md bg-brand-700 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-brand-800"
+              >
+                Go to Dashboard
+              </Link>
             ) : (
               <>
-                <Button variant="outline" className="w-full">
-                  <Link href="/login">Sign In</Link>
-                </Button>
-                <Button variant="primary" className="w-full">
-                  <Link href="/register">Start Free →</Link>
-                </Button>
+                <Link
+                  href="/login"
+                  className="flex h-10 w-full items-center justify-center rounded-md border border-gray-300 bg-transparent px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  href="/register"
+                  className="flex h-10 w-full items-center justify-center rounded-md bg-brand-700 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-brand-800"
+                >
+                  Start Free →
+                </Link>
               </>
             )}
           </div>

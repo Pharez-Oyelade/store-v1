@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, Suspense } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import {
@@ -29,10 +29,10 @@ import {
   downloadPublicReceiptPdf,
 } from "@/hooks/useInvoices";
 import { usePaystackInline } from "@/hooks/usePaystackInline";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, buildWhatsAppLink } from "@/lib/utils";
 import toast from "react-hot-toast";
 
-export default function PublicInvoicePage() {
+function PublicInvoiceContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const token = params?.token as string;
@@ -40,11 +40,10 @@ export default function PublicInvoicePage() {
     searchParams.get("reference") || searchParams.get("trxref");
 
   const [isVerifying, setIsVerifying] = useState(false);
+  const verifiedRef = useRef<string | null>(null);
+  const autoDownloadedRef = useRef(false);
   const verifyPayment = useVerifyInvoicePayment();
-  const {
-    initializePayment: initializePaystackPopup,
-    isLoaded: isPaystackLoaded,
-  } = usePaystackInline();
+  const { resumeTransaction } = usePaystackInline();
 
   const [activeTab, setActiveTab] = useState<"card" | "transfer">("card");
   const [copiedAccount, setCopiedAccount] = useState(false);
@@ -100,7 +99,13 @@ export default function PublicInvoicePage() {
 
   // Auto-download receipt if opened from payment confirmation email link
   useEffect(() => {
-    if (invoice && invoice.totalPaid > 0 && searchParams?.get("download") === "receipt") {
+    if (
+      invoice &&
+      invoice.totalPaid > 0 &&
+      searchParams?.get("download") === "receipt" &&
+      !autoDownloadedRef.current
+    ) {
+      autoDownloadedRef.current = true;
       handleDownloadReceipt();
     }
   }, [invoice?.totalPaid, searchParams]);
@@ -126,40 +131,43 @@ export default function PublicInvoicePage() {
     }
   }, [invoice?.allowOnlinePayment]);
 
-  // Verify transaction if returned from Paystack hosted checkout
+  // Verify transaction if returned from Paystack hosted checkout (guarded once per reference)
   useEffect(() => {
-    if (redirectRef && token && invoice && !isVerifying) {
-      const alreadyProcessed = invoice.paymentHistory?.some(
-        (p) => p.reference === redirectRef,
-      );
-      if (alreadyProcessed) {
-        window.history.replaceState({}, "", window.location.pathname);
-        return;
-      }
+    if (!redirectRef || !token || !invoice) return;
+    if (verifiedRef.current === redirectRef) return;
+    verifiedRef.current = redirectRef;
 
-      setIsVerifying(true);
-      const loadingToast = toast.loading(
-        "Verifying your payment with Paystack...",
-      );
-      verifyPayment.mutate(
-        { token, reference: redirectRef },
-        {
-          onSuccess: () => {
-            toast.dismiss(loadingToast);
-            toast.success("Payment confirmed! Your invoice has been updated.");
-            refetch();
-            setIsVerifying(false);
-            window.history.replaceState({}, "", window.location.pathname);
-          },
-          onError: (err: any) => {
-            toast.dismiss(loadingToast);
-            toast.error(err.message || "Failed to verify payment reference");
-            setIsVerifying(false);
-          },
-        },
-      );
+    const alreadyProcessed = invoice.paymentHistory?.some(
+      (p) => p.reference === redirectRef,
+    );
+    if (alreadyProcessed) {
+      window.history.replaceState({}, "", window.location.pathname);
+      return;
     }
-  }, [redirectRef, token, invoice, isVerifying, refetch, verifyPayment]);
+
+    setIsVerifying(true);
+    const loadingToast = toast.loading(
+      "Verifying your payment with Paystack...",
+    );
+    verifyPayment.mutate(
+      { token, reference: redirectRef },
+      {
+        onSuccess: () => {
+          toast.dismiss(loadingToast);
+          toast.success("Payment confirmed! Your invoice has been updated.");
+          refetch();
+        },
+        onError: (err: any) => {
+          toast.dismiss(loadingToast);
+          toast.error(err.message || "Failed to verify payment reference");
+        },
+        onSettled: () => {
+          setIsVerifying(false);
+          window.history.replaceState({}, "", window.location.pathname);
+        },
+      },
+    );
+  }, [redirectRef, token, invoice, refetch, verifyPayment]);
 
   if (isLoading) {
     return (
@@ -214,8 +222,14 @@ export default function PublicInvoicePage() {
       return;
     }
     const amount = Number(customPayAmount) || invoice.balanceDue;
-    if (amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Please enter a valid amount");
+      return;
+    }
+    if (amount > invoice.balanceDue) {
+      toast.error(
+        `Amount cannot exceed remaining balance (${formatCurrency(invoice.balanceDue)})`,
+      );
       return;
     }
 
@@ -226,59 +240,45 @@ export default function PublicInvoicePage() {
         email: invoice.customerSnapshot?.email,
       });
 
-      const customerEmail =
-        invoice.customerSnapshot?.email ||
-        `${invoice.customerSnapshot?.name?.toLowerCase().replace(/\s+/g, "") || "customer"}@tryvendra.ng`;
-
-      // Try Paystack Inline Popup first so the user never leaves the invoice page
-      if (
-        isPaystackLoaded &&
-        typeof window !== "undefined" &&
-        window.PaystackPop &&
-        process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY
-      ) {
-        initializePaystackPopup({
-          key: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY,
-          email: customerEmail,
-          amount: Math.round(amount * 100),
-          ref: res.reference,
-          metadata: {
-            invoiceId: invoice._id,
-            accessToken: token,
-          },
-          onSuccess: (paystackRes: any) => {
-            const ref = paystackRes.reference || res.reference;
-            setIsVerifying(true);
-            const verifyToast = toast.loading("Confirming your payment...");
-            verifyPayment.mutate(
-              { token, reference: ref },
-              {
-                onSuccess: () => {
-                  toast.dismiss(verifyToast);
-                  toast.success("Payment confirmed! Balance updated.");
-                  refetch();
-                  setIsVerifying(false);
-                },
-                onError: (err: any) => {
-                  toast.dismiss(verifyToast);
-                  toast.error(err.message || "Payment verification failed");
-                  setIsVerifying(false);
-                  refetch();
-                },
-              },
-            );
-          },
-          onClose: () => {
-            // Refetch in case webhook already processed the charge
-            refetch();
-          },
-        });
-      } else if (res?.authorization_url) {
-        // Fallback to hosted redirect if inline popup script is not ready
-        window.location.href = res.authorization_url;
-      } else {
+      if (!res?.access_code && !res?.authorization_url) {
         toast.error("Could not initialize payment gateway");
+        return;
       }
+
+      await resumeTransaction({
+        accessCode: res.access_code,
+        authorizationUrl: res.authorization_url,
+        onSuccess: (paystackRes) => {
+          const ref = paystackRes.reference || res.reference;
+          setIsVerifying(true);
+          const verifyToast = toast.loading("Confirming your payment...");
+          verifyPayment.mutate(
+            { token, reference: ref },
+            {
+              onSuccess: () => {
+                toast.dismiss(verifyToast);
+                toast.success("Payment confirmed! Balance updated.");
+                refetch();
+              },
+              onError: (err: any) => {
+                toast.dismiss(verifyToast);
+                toast.error(err.message || "Payment verification failed");
+                refetch();
+              },
+              onSettled: () => {
+                setIsVerifying(false);
+              },
+            },
+          );
+        },
+        onClose: () => {
+          // Refetch in case webhook already processed the charge
+          refetch();
+        },
+        onError: (err) => {
+          toast.error(err.message || "Payment popup failed to open");
+        },
+      });
     } catch (err: any) {
       toast.error(err.message || "Failed to initialize payment");
     }
@@ -291,6 +291,16 @@ export default function PublicInvoicePage() {
       return;
     }
     const amount = Number(customPayAmount) || invoice.balanceDue;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Please enter a valid amount");
+      return;
+    }
+    if (amount > invoice.balanceDue) {
+      toast.error(
+        `Amount cannot exceed remaining balance (${formatCurrency(invoice.balanceDue)})`,
+      );
+      return;
+    }
 
     if (!transferSender.trim()) {
       toast.error("Please enter the sender's account name");
@@ -385,9 +395,10 @@ export default function PublicInvoicePage() {
             )}
             {vendor?.phone && (
               <a
-                href={`https://wa.me/${vendor.phone.replace(/[^0-9]/g, "")}?text=${encodeURIComponent(
+                href={buildWhatsAppLink(
+                  vendor.phone,
                   `Hi ${vendor.businessName}, I am viewing invoice #${invoice.invoiceNumber}.`,
-                )}`}
+                )}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-2xs transition-colors"
@@ -994,5 +1005,20 @@ export default function PublicInvoicePage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function PublicInvoicePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+          <Loader2 className="w-10 h-10 text-brand-600 animate-spin mb-3" />
+          <p className="text-sm font-medium text-gray-600">Loading invoice...</p>
+        </div>
+      }
+    >
+      <PublicInvoiceContent />
+    </Suspense>
   );
 }

@@ -44,8 +44,15 @@ const invoicePdfLimiter = rateLimit({
   validate: { forwardedHeader: false },
 });
 
+const invoiceReadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 200,
+  message: { success: false, message: "Too many invoice requests. Please try again later." },
+  validate: { forwardedHeader: false },
+});
+
 /* ── Public Routes (Unauthenticated, accessed via secret token or webhook) ─── */
-invoiceRouter.get("/public/:token", getPublicInvoiceByToken);
+invoiceRouter.get("/public/:token", invoiceReadLimiter, getPublicInvoiceByToken);
 invoiceRouter.get("/public/:token/pdf", invoicePdfLimiter, downloadPublicInvoicePdf);
 invoiceRouter.get("/public/:token/receipt/pdf", invoicePdfLimiter, downloadPublicReceiptPdf);
 invoiceRouter.post("/public/:token/pay", invoicePublicLimiter, initializeInvoicePayment);
@@ -60,13 +67,13 @@ invoiceRouter.post(
 invoiceRouter.post("/webhook", paystackWebhook);
 
 /* ── Protected Vendor Routes ────────────────────────────────────── */
-invoiceRouter.use(protect, requireRole("owner", "manager", "sales"), checkIdempotency);
+invoiceRouter.use(protect, invoiceReadLimiter, requireRole("owner", "manager", "sales"), checkIdempotency);
 
 invoiceRouter.get("/", getInvoices);
 invoiceRouter.post("/", checkInvoiceLimit, createInvoiceValidators, validate, createInvoice);
 invoiceRouter.get("/:id", getInvoiceById);
-invoiceRouter.get("/:id/pdf", downloadInvoicePdf);
-invoiceRouter.get("/:id/receipt/pdf", downloadReceiptPdf);
+invoiceRouter.get("/:id/pdf", invoicePdfLimiter, downloadInvoicePdf);
+invoiceRouter.get("/:id/receipt/pdf", invoicePdfLimiter, downloadReceiptPdf);
 invoiceRouter.patch("/:id/manual-payment", recordManualPaymentValidators, validate, recordManualPayment);
 invoiceRouter.patch("/:id/verify-proof", verifyManualPaymentProof);
 invoiceRouter.patch("/:id/cancel", cancelInvoice);

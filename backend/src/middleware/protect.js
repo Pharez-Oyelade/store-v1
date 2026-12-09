@@ -5,11 +5,6 @@ import asyncHandler from "../utils/asyncHandler.js";
 import { sendError } from "../utils/apiResponse.js";
 import { syncVendorSubscription } from "../services/subscription.service.js";
 
-/*
- * The cookie name MUST match what the frontend checks.
- * Frontend middleware.ts: const AUTH_COOKIE = "access_token"
- * Backend here: const TOKEN_COOKIE = "access_token"
- */
 const TOKEN_COOKIE = "access_token";
 
 export const protect = asyncHandler(async (req, res, next) => {
@@ -19,14 +14,19 @@ export const protect = asyncHandler(async (req, res, next) => {
     return sendError(res, "Not authenticated. Please login.", 401);
   }
 
-  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+    algorithms: ["HS256"],
+  });
 
   if (decoded.isTeamMember) {
-    // Authenticate as invited Team Member
     const member = await TeamMember.findById(decoded.userId);
 
     if (!member) {
       return sendError(res, "Team member account no longer exists.", 401);
+    }
+
+    if ((decoded.tv ?? 0) !== (member.tokenVersion ?? 0)) {
+      return sendError(res, "Session has been revoked. Please login again.", 401);
     }
 
     if (!member.isActive) {
@@ -51,9 +51,12 @@ export const protect = asyncHandler(async (req, res, next) => {
       );
     }
 
-    await syncVendorSubscription(vendor._id);
+    const syncedSub = await syncVendorSubscription(vendor._id);
+    if (syncedSub) {
+      vendor.subscriptionPlan = syncedSub.plan;
+      vendor.subscriptionStatus = syncedSub.status;
+    }
 
-    // Throttled activity touch (at most once every 15 minutes)
     const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
     if (!vendor.lastActiveAt || Date.now() - new Date(vendor.lastActiveAt).getTime() > FIFTEEN_MINUTES_MS) {
       Vendor.updateOne({ _id: vendor._id }, { $set: { lastActiveAt: new Date() } }).exec().catch(() => {});
@@ -74,11 +77,15 @@ export const protect = asyncHandler(async (req, res, next) => {
     return next();
   }
 
-  // Authenticate as primary Store Owner / Vendor
+  // Authenticate as primary Store Owner / Platform Admin
   const vendor = await Vendor.findById(decoded.id);
 
   if (!vendor) {
     return sendError(res, "Vendor no longer exists.", 401);
+  }
+
+  if ((decoded.tv ?? 0) !== (vendor.tokenVersion ?? 0)) {
+    return sendError(res, "Session has been revoked. Please login again.", 401);
   }
 
   if (!vendor.isActive) {
@@ -89,9 +96,12 @@ export const protect = asyncHandler(async (req, res, next) => {
     );
   }
 
-  await syncVendorSubscription(vendor._id);
+  const syncedSub = await syncVendorSubscription(vendor._id);
+  if (syncedSub) {
+    vendor.subscriptionPlan = syncedSub.plan;
+    vendor.subscriptionStatus = syncedSub.status;
+  }
 
-  // Throttled activity touch (at most once every 15 minutes)
   const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
   if (!vendor.lastActiveAt || Date.now() - new Date(vendor.lastActiveAt).getTime() > FIFTEEN_MINUTES_MS) {
     Vendor.updateOne({ _id: vendor._id }, { $set: { lastActiveAt: new Date() } }).exec().catch(() => {});
@@ -109,25 +119,20 @@ export const protect = asyncHandler(async (req, res, next) => {
   };
 
   next();
-
 });
 
-
-/* ── Optional: restrict to specific roles ───────────────────── */
+/* ── Restrict to specific primary account roles (never grants admin to team members) ── */
 export const restrictTo = (...roles) => {
-  /*
-   * restrictTo("admin") returns a middleware function.
-   * Used as: router.delete("/vendor/:id", protect, restrictTo("admin"), handler)
-   *
-   * This is another higher-order function pattern:
-   * restrictTo takes arguments and returns a middleware.
-   */
   return (req, res, next) => {
-    if (!roles.includes(req.vendor.role)) {
+    if (
+      !req.user ||
+      req.user.isTeamMember ||
+      !roles.includes(req.user.role)
+    ) {
       return sendError(
         res,
         "You do not have permission to perform this action.",
-        403,
+        403
       );
     }
     next();

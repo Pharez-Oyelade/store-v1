@@ -161,10 +161,16 @@ productSchema.pre("save", function () {
     this.basePrice = Math.min(...this.variants.map((v) => v.price));
   }
 
-  // Auto-set status to sold_out if all variants are depleted
-  const allSoldOut = this.variants.every((v) => v.quantity === 0);
-  if (allSoldOut && this.status === "active") {
-    this.status = "sold_out";
+  const isReadyToWear =
+    !this.fulfillmentType || this.fulfillmentType === "ready_to_wear";
+
+  if (isReadyToWear && this.variants && this.variants.length > 0) {
+    const allSoldOut = this.variants.every((v) => (v.quantity || 0) <= 0);
+    if (allSoldOut && this.status === "active") {
+      this.status = "sold_out";
+    } else if (!allSoldOut && this.status === "sold_out") {
+      this.status = "active";
+    }
   }
 });
 

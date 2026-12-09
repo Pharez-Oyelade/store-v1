@@ -43,13 +43,23 @@ const PLAN_OPTIONS = [
   { value: "maison", label: "Maison" },
 ];
 
+function toLocalDateTimeInput(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function AnnouncementForm({
   defaultValues,
+  submitLabel = "Publish",
   onSubmit,
   onCancel,
   isPending,
 }: {
   defaultValues?: Partial<FormValues>;
+  submitLabel?: string;
   onSubmit: (values: AnnouncementFormValues) => void;
   onCancel: () => void;
   isPending: boolean;
@@ -157,7 +167,7 @@ function AnnouncementForm({
           disabled={isPending}
           className="rounded-lg bg-indigo-500 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-600 disabled:opacity-50"
         >
-          {isPending ? "Saving…" : "Publish"}
+          {isPending ? "Saving…" : submitLabel}
         </button>
       </div>
     </form>
@@ -229,12 +239,14 @@ export default function AdminAnnouncementsPage() {
             Edit Announcement
           </h2>
           <AnnouncementForm
+            key={editTarget._id}
+            submitLabel="Save Changes"
             defaultValues={{
               title: editTarget.title,
               message: editTarget.message,
               type: editTarget.type,
-              targetTier: editTarget.targetTier ?? null,
-              expiresAt: editTarget.expiresAt ?? null,
+              targetTier: editTarget.targetTier ?? "",
+              expiresAt: toLocalDateTimeInput(editTarget.expiresAt),
               isActive: editTarget.isActive,
             }}
             onSubmit={(values) => {
@@ -316,15 +328,19 @@ export default function AdminAnnouncementsPage() {
                     {format(new Date(ann.createdAt), "MMM d, yyyy")}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="flex items-center gap-2 opacity-100 md:opacity-0 transition-opacity md:group-hover:opacity-100">
                       <button
+                        type="button"
                         onClick={() => setEditTarget(ann)}
+                        aria-label={`Edit ${ann.title}`}
                         className="flex size-7 items-center justify-center rounded-md text-white/40 hover:bg-white/5 hover:text-white/70"
                       >
                         <Pencil className="size-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => setDeleteTarget(ann._id)}
+                        aria-label={`Delete ${ann.title}`}
                         className="flex size-7 items-center justify-center rounded-md text-white/40 hover:bg-rose-500/10 hover:text-rose-400"
                       >
                         <Trash2 className="size-3.5" />
@@ -345,10 +361,11 @@ export default function AdminAnnouncementsPage() {
         message="This action cannot be undone."
         confirmLabel="Delete"
         danger
+        isLoading={deleteMutation.isPending}
         onConfirm={() => {
           if (deleteTarget) {
             deleteMutation.mutate(deleteTarget, {
-              onSettled: () => setDeleteTarget(null),
+              onSuccess: () => setDeleteTarget(null),
             });
           }
         }}

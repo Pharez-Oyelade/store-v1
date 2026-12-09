@@ -12,8 +12,16 @@ export interface PersistedQueryRecord {
   updatedAt: number;
 }
 
-// Queries we specifically avoid persisting to avoid storing non-cacheable or transient data
-const IGNORED_ROOT_KEYS = new Set(["admin-stats-live"]);
+// Queries we explicitly avoid persisting to IndexedDB (sensitive auth/admin/payout data)
+const IGNORED_ROOT_KEYS = new Set(["admin-stats-live", "admin", "me", "payout"]);
+
+function isIgnoredQueryKey(queryKey: QueryKey): boolean {
+  if (!Array.isArray(queryKey) || queryKey.length === 0) return false;
+  const root = typeof queryKey[0] === "string" ? queryKey[0] : "";
+  if (IGNORED_ROOT_KEYS.has(root)) return true;
+  if (root === "vendor" && queryKey[1] === "payout") return true;
+  return false;
+}
 
 let isInitialized = false;
 let isRestoring = false;
@@ -58,12 +66,9 @@ async function flushPendingOperations(): Promise<void> {
 /**
  * Schedules a query to be saved to IndexedDB after a 300ms debounce.
  */
-function scheduleSave(queryKey: QueryKey, data: any, updatedAt: number): void {
-  // Don't re-persist data we just restored from IndexedDB
+function scheduleSave(queryKey: QueryKey, data: unknown, updatedAt: number): void {
   if (isRestoring) return;
-
-  const rootKey = Array.isArray(queryKey) && typeof queryKey[0] === "string" ? queryKey[0] : "";
-  if (IGNORED_ROOT_KEYS.has(rootKey)) return;
+  if (isIgnoredQueryKey(queryKey)) return;
 
   try {
     const key = hashKey(queryKey);
@@ -193,10 +198,24 @@ export function initQueryCachePersistence(queryClient: QueryClient): () => void 
 }
 
 /**
+ * Cancels any pending 300ms debounced writes so buffered pre-logout queries
+ * cannot flush back into IndexedDB after logout clears the store.
+ */
+export function cancelPendingPersisterWrites(): void {
+  if (batchTimer) {
+    clearTimeout(batchTimer);
+    batchTimer = null;
+  }
+  pendingWrites.clear();
+  pendingDeletes.clear();
+}
+
+/**
  * Clears the persisted query cache in IndexedDB (e.g. upon user logout).
  */
 export async function clearPersistedQueryCache(): Promise<void> {
   if (typeof window === "undefined") return;
+  cancelPendingPersisterWrites();
   try {
     await withStore(STORES.QUERY_CACHE, "readwrite", (store) => {
       store.clear();

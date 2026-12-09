@@ -15,10 +15,11 @@ export const TEAM_KEYS = {
 };
 
 /* ── Get Team Summary & Members ─────────────────────────────────── */
-export function useTeamSummary() {
+export function useTeamSummary(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: TEAM_KEYS.summary,
     queryFn: () => apiGet<TeamSummaryResponse>("/team"),
+    enabled: options?.enabled ?? true,
   });
 }
 

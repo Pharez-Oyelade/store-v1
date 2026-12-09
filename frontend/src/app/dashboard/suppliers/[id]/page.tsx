@@ -46,6 +46,7 @@ export default function SupplierDetailPage() {
 
   // Purchases state
   const [showNewPurchase, setShowNewPurchase] = useState(false);
+  const [paidDrafts, setPaidDrafts] = useState<Record<number, string>>({});
   const [newPurchase, setNewPurchase] = useState<{
     description: string;
     amount: number | "";
@@ -96,6 +97,7 @@ export default function SupplierDetailPage() {
     setMaterials(Array.isArray(supplier.data.materials) ? supplier.data.materials : []);
     setStatus(supplier.data.status);
     setCategory(supplier.data.category);
+    setPaidDrafts({});
   }, [supplier.data]);
 
   if (supplier.isLoading)
@@ -147,25 +149,30 @@ export default function SupplierDetailPage() {
     const updatedPurchases = [...(supplier.data?.purchases || []), purchaseToSave];
     const payload = { purchases: updatedPurchases as any };
 
-    setShowNewPurchase(false);
-    setNewPurchase({
-      description: "",
-      amount: "",
-      paidAmount: "",
-      status: "ordered",
-      date: new Date().toISOString().slice(0, 10),
-    });
+    const resetForm = () => {
+      setShowNewPurchase(false);
+      setNewPurchase({
+        description: "",
+        amount: "",
+        paidAmount: "",
+        status: "ordered",
+        date: new Date().toISOString().slice(0, 10),
+      });
+    };
 
     if (!navigator.onLine || !isOnline) {
       await handleOfflineSave(params.id, payload);
+      resetForm();
       return;
     }
 
     try {
       await updateSupplier.mutateAsync(payload);
+      resetForm();
     } catch {
       if (!navigator.onLine) {
         await handleOfflineSave(params.id, payload);
+        resetForm();
       }
     }
   }
@@ -175,8 +182,13 @@ export default function SupplierDetailPage() {
     field: "status" | "paidAmount",
     value: any,
   ) {
-    const updatedPurchases = [...(supplier.data?.purchases || [])];
-    (updatedPurchases[index] as any)[field] = value;
+    const existing = supplier.data?.purchases || [];
+    const current = existing[index];
+    if (!current || (current as any)[field] === value) return;
+
+    const updatedPurchases = existing.map((p, idx) =>
+      idx === index ? { ...p, [field]: value } : p,
+    );
     const payload = { purchases: updatedPurchases as any };
 
     if (!navigator.onLine || !isOnline) {
@@ -356,21 +368,29 @@ export default function SupplierDetailPage() {
                               placeholder="0"
                               className="w-24 rounded border border-gray-200 px-2 py-1 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
                               value={
-                                purchase.paidAmount === 0
-                                  ? ""
-                                  : (purchase.paidAmount ?? "")
+                                paidDrafts[index] !== undefined
+                                  ? paidDrafts[index]
+                                  : purchase.paidAmount === 0
+                                    ? ""
+                                    : String(purchase.paidAmount ?? "")
                               }
                               onChange={(e) =>
-                                updatePurchaseField(
-                                  index,
-                                  "paidAmount",
-                                  e.target.value === ""
-                                    ? 0
-                                    : Number(e.target.value),
-                                )
+                                setPaidDrafts((prev) => ({
+                                  ...prev,
+                                  [index]: e.target.value,
+                                }))
                               }
+                              onBlur={(e) => {
+                                const raw = e.target.value;
+                                const numeric = raw === "" ? 0 : Math.max(0, Number(raw) || 0);
+                                updatePurchaseField(index, "paidAmount", numeric);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.currentTarget.blur();
+                                }
+                              }}
                             />
-
                           </td>
                           <td className="px-4 py-3">
                             <NativeSelect

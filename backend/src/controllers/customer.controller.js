@@ -1,19 +1,26 @@
 import Customer from "../models/customerModel.js";
 import Order from "../models/orderModel.js";
+import CustomRequest from "../models/customRequestModel.js";
+import Invoice from "../models/invoiceModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import { escapeRegex } from "../utils/escapeRegex.js";
+import { parsePagination, buildPaginationMeta } from "../utils/pagination.js";
+
+const ALLOWED_CUSTOMER_SORTS = ["ltv", "orderCount", "createdAt", "updatedAt", "name", "lastOrderDate"];
 
 /* ── GET /api/customers ─────────────────────────────────────────── */
 export const getCustomers = asyncHandler(async (req, res) => {
   const vendorId = req.vendor._id;
-  const {
-    page = 1,
-    limit = 20,
-    search,
-    sort = "ltv",
-    order = "desc",
-  } = req.query;
+  const { search, order = "desc" } = req.query;
+
+  const { page, limit, skip, sort } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 200,
+    allowedSorts: ALLOWED_CUSTOMER_SORTS,
+    defaultSort: "ltv",
+  });
 
   const filter = { vendor: vendorId };
 
@@ -26,30 +33,20 @@ export const getCustomers = asyncHandler(async (req, res) => {
     ];
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
   const sortDir = order === "asc" ? 1 : -1;
 
   const [customers, total] = await Promise.all([
     Customer.find(filter)
       .sort({ [sort]: sortDir })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limit)
       .lean(),
     Customer.countDocuments(filter),
   ]);
 
-  const totalPages = Math.ceil(total / Number(limit));
-
   return sendSuccess(res, {
     customers,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages,
-      hasNextPage: Number(page) < totalPages,
-      hasPrevPage: Number(page) > 1,
-    },
+    pagination: buildPaginationMeta(total, page, limit),
   });
 });
 
@@ -111,6 +108,13 @@ export const deleteCustomer = asyncHandler(async (req, res) => {
   if (!customer) {
     return sendError(res, "Customer not found", 404);
   }
+
+  // Null out dangling customer references while preserving order/invoice customerSnapshot
+  await Promise.all([
+    Order.updateMany({ vendor: req.vendor._id, customer: customer._id }, { $set: { customer: null } }),
+    CustomRequest.updateMany({ vendor: req.vendor._id, customer: customer._id }, { $set: { customer: null } }),
+    Invoice.updateMany({ vendor: req.vendor._id, customer: customer._id }, { $set: { customer: null } }),
+  ]).catch(() => {});
 
   return sendSuccess(res, null, "Customer deleted successfully");
 });

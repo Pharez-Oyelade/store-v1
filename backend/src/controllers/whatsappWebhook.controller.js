@@ -18,13 +18,19 @@ export const verifyWebhook = (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
   const challenge = req.query["hub.challenge"];
+  const expectedToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
 
-  if (mode === "subscribe" && token === process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN) {
+  if (
+    expectedToken &&
+    mode === "subscribe" &&
+    token === expectedToken &&
+    typeof challenge === "string"
+  ) {
     console.log("[WhatsApp] Webhook verified successfully ✅");
-    return res.status(200).send(challenge);
+    return res.type("text/plain").status(200).send(challenge);
   }
 
-  console.warn("[WhatsApp] Webhook verification failed ❌", { mode, token });
+  console.warn("[WhatsApp] Webhook verification failed ❌", { mode });
   return res.status(403).json({ success: false, message: "Forbidden" });
 };
 
@@ -64,15 +70,13 @@ export const handleIncoming = asyncHandler(async (req, res) => {
 
   console.log("[WhatsApp Webhook] Received incoming webhook POST");
 
-  /* ── Verify HMAC signature ────────────────────────────── */
+  /* ── Mandatory HMAC signature verification (never bypassed by omitting header) ── */
   const signature = req.headers["x-hub-signature-256"];
-  if (signature && process.env.WHATSAPP_APP_SECRET) {
-    const rawBody = req.rawBody;
-    const isValid = verifyWebhookSignature(rawBody, signature);
-    if (!isValid) {
-      console.warn("[WhatsApp Webhook] Invalid webhook signature, rejecting payload");
-      return;
-    }
+  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+  const isValid = verifyWebhookSignature(rawBody, signature);
+  if (!isValid) {
+    console.warn("[WhatsApp Webhook] Missing or invalid webhook signature, rejecting payload");
+    return;
   }
 
   /* ── Parse the webhook payload ────────────────────────── */
@@ -108,9 +112,9 @@ export const handleIncoming = asyncHandler(async (req, res) => {
          */
         const interactive = message.interactive;
         if (interactive?.type === "button_reply") {
-          messageText = interactive.button_reply?.title || interactive.button_reply?.id || "";
+          messageText = interactive.button_reply?.id || interactive.button_reply?.title || "";
         } else if (interactive?.type === "list_reply") {
-          messageText = interactive.list_reply?.title || interactive.list_reply?.id || "";
+          messageText = interactive.list_reply?.id || interactive.list_reply?.title || "";
         }
       } else {
         /* For unsupported message types (image, audio, etc.) */
