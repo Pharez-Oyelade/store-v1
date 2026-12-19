@@ -1,37 +1,29 @@
 "use client";
 
-import { useState, useEffect } from "react";
 import Link from "next/link";
 import { ShoppingBag, Sparkles } from "lucide-react";
 import { useVendorCart } from "@/store/cartStore";
+import { useStorefrontHref } from "@/hooks/useStorefrontHref";
 
 export function StorefrontNavbar({ vendor }: { vendor: any }) {
   const { totalItems } = useVendorCart(vendor?.handle);
-
-  const [isSubdomainOrCustom, setIsSubdomainOrCustom] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const host = window.location.host.split(":")[0].toLowerCase();
-      const isSubOrCustom =
-        host.endsWith(".localhost") ||
-        host.endsWith(".vendra.ng") ||
-        host.endsWith(".tryvendra.ng") ||
-        (!["localhost", "tryvendra.ng", "vendra.ng", "127.0.0.1"].includes(host) &&
-          !host.includes("vercel.app"));
-      setIsSubdomainOrCustom(isSubOrCustom);
-    }
-  }, []);
+  const storeHref = useStorefrontHref(vendor?.handle || "");
 
   const logoUrl = vendor?.logo?.url || (typeof vendor?.logo === "string" ? vendor.logo : null);
   const businessType = vendor?.businessType || "hybrid"; // default to hybrid if not set
 
-  const showCart = businessType === "ready_to_wear" || businessType === "hybrid";
-  const showCustomRequest = businessType === "demand" || businessType === "hybrid";
+  const showCart =
+    businessType === "ready_to_wear" ||
+    businessType === "made_to_order" ||
+    businessType === "hybrid";
+  const showCustomRequest =
+    businessType === "demand" ||
+    businessType === "made_to_order" ||
+    businessType === "hybrid";
 
-  const homeHref = isSubdomainOrCustom ? "/" : `/store/${vendor?.handle}`;
-  const requestHref = isSubdomainOrCustom ? "/request" : `/store/${vendor?.handle}/request`;
-  const checkoutHref = isSubdomainOrCustom ? "/checkout" : `/store/${vendor?.handle}/checkout`;
+  const homeHref = storeHref("");
+  const requestHref = storeHref("/request");
+  const checkoutHref = storeHref("/checkout");
 
   return (
     <nav className="bg-white/95 backdrop-blur-md border-b border-stone-200/80 sticky top-0 z-40 transition-colors">

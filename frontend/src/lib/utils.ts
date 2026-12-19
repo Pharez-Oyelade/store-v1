@@ -11,13 +11,15 @@ export function cn(...inputs: ClassValue[]) {
 // FORMARTIING UTILITIES
 
 // format number as currency string (Naira)
-export function formatCurrency(amount: number): string {
+export function formatCurrency(amount: number | null | undefined): string {
+  const safe = Number(amount);
+  const value = Number.isFinite(safe) ? safe : 0;
   return new Intl.NumberFormat("en-NG", {
     style: "currency",
     currency: "NGN",
-    minimumFractionDigits: 0, //no kobo
+    minimumFractionDigits: 0,
     maximumFractionDigits: 0,
-  }).format(amount);
+  }).format(value);
 }
 
 // Format date string for display safely
@@ -49,10 +51,12 @@ export function formatRelativeTime(date?: string | number | Date | null): string
 
 // build whatsapp deeplink URL with prefilled message
 export function buildWhatsAppLink(phone: string, message?: string): string {
-  // International format without the +
-  const formattedPhone = phone.startsWith("0")
-    ? `234${phone.slice(1)}`
-    : phone.replace(/[^0-9]/g, ""); // Remove non-numeric characters
+  if (!phone) return "#";
+  const digits = String(phone).replace(/\D/g, "");
+  if (!digits) return "#";
+  const formattedPhone = digits.startsWith("0")
+    ? `234${digits.slice(1)}`
+    : digits;
 
   const base = `https://wa.me/${formattedPhone}`;
   if (!message) return base;

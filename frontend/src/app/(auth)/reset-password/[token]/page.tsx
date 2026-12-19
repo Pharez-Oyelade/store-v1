@@ -1,15 +1,20 @@
 "use client";
 
-import { useState, use } from "react";
+import { useState, use, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import { Lock, Eye, EyeOff, CheckCircle2 } from "lucide-react";
 import Input from "@/components/ui/Input";
 import Button from "@/components/custom/Button";
 import { apiPost } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
+import { AUTH_QUERY_KEYS } from "@/hooks/useAuth";
+import { getRoleHomePath } from "@/lib/rbac";
+import type { AuthUser } from "@/types";
 import toast from "react-hot-toast";
 
 const resetPasswordSchema = z
@@ -39,11 +44,21 @@ export default function ResetPasswordPage({
   const unwrappedParams = use(params);
   const token = unwrappedParams.token;
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { setVendor, setInitialized } = useAuthStore();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [destinationPath, setDestinationPath] = useState("/dashboard");
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const {
     register,
@@ -57,16 +72,26 @@ export default function ResetPasswordPage({
   const onSubmit = async (data: ResetPasswordFormValues) => {
     setLoading(true);
     try {
-      await apiPost(`/auth/reset-password/${token}`, {
+      const authUser = await apiPost<AuthUser>(`/auth/reset-password/${token}`, {
         password: data.password,
       });
+      let nextPath = "/login";
+      if (authUser && authUser._id) {
+        setVendor(authUser);
+        setInitialized(true);
+        queryClient.setQueryData(AUTH_QUERY_KEYS.me, authUser);
+        const role = authUser.user?.role || authUser.role || "owner";
+        nextPath = authUser.role === "admin" && !authUser.user?.isTeamMember ? "/admin" : getRoleHomePath(role);
+      }
+      setDestinationPath(nextPath);
       setIsSuccess(true);
       toast.success("Password reset successfully!");
-      setTimeout(() => {
-        router.push("/login");
-      }, 2000);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to reset password. The link may have expired.");
+      redirectTimerRef.current = setTimeout(() => {
+        router.replace(nextPath);
+      }, 1500);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "Failed to reset password. The link may have expired.";
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -84,13 +109,13 @@ export default function ResetPasswordPage({
               Password reset successful
             </h2>
             <p className="text-sm text-gray-600 mb-6">
-              Your password has been updated. Redirecting you to sign in...
+              Your password has been updated. Redirecting you to your workspace...
             </p>
             <Link
-              href="/login"
+              href={destinationPath}
               className="inline-block w-full py-3 px-4 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-medium text-sm transition-colors text-center shadow-sm"
             >
-              Go to Login Now
+              Continue to Workspace
             </Link>
           </div>
         ) : (

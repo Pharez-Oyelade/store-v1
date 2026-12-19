@@ -63,4 +63,12 @@ export const updateTeamMemberValidators = [
     .optional()
     .isBoolean()
     .withMessage("isActive must be a boolean"),
+
+  body("password")
+    .optional({ values: "falsy" })
+    .isString()
+    .isLength({ min: 8 })
+    .withMessage("Password must be at least 8 characters")
+    .matches(/^(?=.*[a-zA-Z])(?=.*\d)/)
+    .withMessage("Password must contain at least one letter and one number"),
 ];

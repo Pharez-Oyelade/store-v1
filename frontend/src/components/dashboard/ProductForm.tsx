@@ -8,6 +8,7 @@ import {
   WifiOff,
   Package,
   Layers2,
+  X,
 } from "lucide-react";
 import Button from "@/components/custom/Button";
 import Input from "@/components/ui/Input";
@@ -22,6 +23,7 @@ import {
   CATEGORY_OPTION_PRESETS,
 } from "@/hooks/useProductOptions";
 import { useOfflineMutation } from "@/hooks/useOfflineMutation";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { generateLocalId } from "@/lib/offline/outbox";
 import CreatableCombobox from "@/components/ui/CreatableCombobox";
 import CreatableTagInput from "@/components/ui/CreatableTagInput";
@@ -79,13 +81,40 @@ export default function ProductForm({ product }: { product?: Product }) {
   const [lowStockThreshold, setLowStockThreshold] = useState<number | string>(
     5,
   );
-  const [files, setFiles] = useState<FileList | null>(null);
+  const [newFiles, setNewFiles] = useState<File[]>([]);
+  const [removedImageIds, setRemovedImageIds] = useState<string[]>([]);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Variant mode: Simple (single price & stock) vs Variable (multiple options)
   const [hasVariants, setHasVariants] = useState(false);
   const [simplePrice, setSimplePrice] = useState<number | string>("");
   const [simpleStock, setSimpleStock] = useState<number | string>("");
   const [simpleSku, setSimpleSku] = useState("");
+  const [simpleVariantMeta, setSimpleVariantMeta] = useState<{
+    _id?: string;
+    sold?: number;
+  }>({});
+
+  useUnsavedChanges(isDirty);
+
+  const newFilePreviews = useMemo(
+    () => newFiles.map((file) => ({ file, url: URL.createObjectURL(file) })),
+    [newFiles],
+  );
+
+  useEffect(() => {
+    return () => {
+      newFilePreviews.forEach((p) => URL.revokeObjectURL(p.url));
+    };
+  }, [newFilePreviews]);
+
+  const existingImages = useMemo(
+    () =>
+      (product?.images || []).filter(
+        (img) => !removedImageIds.includes(img.publicId),
+      ),
+    [product?.images, removedImageIds],
+  );
 
   // Variable product options & matrix state
   const [variantOptions, setVariantOptions] = useState<
@@ -155,8 +184,15 @@ export default function ProductForm({ product }: { product?: Product }) {
       setSimplePrice(product.variants[0].price);
       setSimpleStock(product.variants[0].quantity);
       setSimpleSku(product.variants[0].sku || "");
+      setSimpleVariantMeta({
+        _id: product.variants[0]._id,
+        sold: product.variants[0].sold ?? 0,
+      });
     }
 
+    setRemovedImageIds([]);
+    setNewFiles([]);
+    setIsDirty(false);
     setVariants(product.variants.map((variant) => ({ ...variant })));
   }, [product]);
 
@@ -203,8 +239,10 @@ export default function ProductForm({ product }: { product?: Product }) {
 
       return combinations.map((combo) => {
         const attributes: Record<string, string> = {};
+        const optionsMap: Record<string, string> = {};
         activeDims.forEach((dim, idx) => {
           attributes[dim.name.toLowerCase()] = combo[idx];
+          optionsMap[dim.name] = combo[idx];
         });
 
         const size = attributes["size"] || "";
@@ -212,16 +250,6 @@ export default function ProductForm({ product }: { product?: Product }) {
         const length = attributes["length"] || "";
         const fit = attributes["fit"] || "";
         const sleeve = attributes["sleeve"] || "";
-
-        // Match existing variant to keep price, stock, and SKU
-        const existing = currentVariants.find(
-          (v) =>
-            (v.size || "") === size &&
-            (v.color || "") === color &&
-            (v.length || "") === length &&
-            (v.fit || "") === fit &&
-            (v.sleeve || "") === sleeve,
-        );
 
         const labelParts = [size, color, length, fit, sleeve].filter(Boolean);
         Object.keys(attributes).forEach((k) => {
@@ -234,13 +262,39 @@ export default function ProductForm({ product }: { product?: Product }) {
         });
         const canonicalLabel = labelParts.join(" / ") || "Standard";
 
+        // Match existing variant across standard fields AND custom options/label so _id, price, stock, sold & SKU persist
+        const existing = currentVariants.find((v) => {
+          const sameStandard =
+            (v.size || "") === size &&
+            (v.color || "") === color &&
+            (v.length || "") === length &&
+            (v.fit || "") === fit &&
+            (v.sleeve || "") === sleeve;
+          if (!sameStandard) return false;
+
+          const customKeys = Object.keys(attributes).filter(
+            (k) => !["size", "color", "length", "fit", "sleeve"].includes(k),
+          );
+          if (customKeys.length === 0) return true;
+
+          const existingOpts = v.options || {};
+          const optsMatch = Object.entries(optionsMap).every(
+            ([k, val]) =>
+              existingOpts[k] === val ||
+              existingOpts[k.toLowerCase()] === val,
+          );
+          return optsMatch || v.label === canonicalLabel;
+        });
+
         return {
+          _id: existing?._id,
           label: existing?.label || canonicalLabel,
           size,
           color,
           length,
           fit,
           sleeve,
+          options: optionsMap,
           sku: existing?.sku || "",
           custom: existing?.custom || "",
           price:
@@ -381,15 +435,23 @@ export default function ProductForm({ product }: { product?: Product }) {
   }
 
   function handleDeleteSingleVariant(index: number) {
+    setIsDirty(true);
     setVariants((current) => current.filter((_, i) => i !== index));
-    setSelectedVariantIndices((prev) => prev.filter((i) => i !== index));
+    setSelectedVariantIndices((prev) =>
+      prev
+        .filter((i) => i !== index)
+        .map((i) => (i > index ? i - 1 : i)),
+    );
   }
 
   function handleDuplicateVariant(index: number) {
     const target = variants[index];
     if (!target) return;
+    setIsDirty(true);
+    const { _id: _omitId, ...rest } = target;
     const clone: VariantDraft = {
-      ...target,
+      ...rest,
+      sold: 0,
       label: `${target.label || "Variant"} (Copy)`,
     };
     setVariants((current) => [...current, clone]);
@@ -445,6 +507,7 @@ export default function ProductForm({ product }: { product?: Product }) {
     if (!hasVariants) {
       return [
         {
+          ...(simpleVariantMeta._id ? { _id: simpleVariantMeta._id } : {}),
           label: "Standard",
           size: "",
           color: "",
@@ -455,12 +518,13 @@ export default function ProductForm({ product }: { product?: Product }) {
           sku: simpleSku || "",
           price: Number(simplePrice) || 0,
           quantity: Number(simpleStock) || 0,
-          sold: 0,
+          sold: simpleVariantMeta.sold ?? 0,
         },
       ];
     }
 
     return variants.map((v) => ({
+      ...(v._id ? { _id: v._id } : {}),
       label:
         v.label ||
         [v.size, v.color, v.length, v.fit, v.sleeve]
@@ -472,6 +536,7 @@ export default function ProductForm({ product }: { product?: Product }) {
       length: v.length || "",
       fit: v.fit || "",
       sleeve: v.sleeve || "",
+      options: v.options,
       custom: v.custom || "",
       sku: v.sku || "",
       price: Number(v.price) || 0,
@@ -512,8 +577,11 @@ export default function ProductForm({ product }: { product?: Product }) {
       JSON.stringify(hasVariants ? variantOptions : []),
     );
     formData.append("variants", JSON.stringify(finalVariants));
+    if (removedImageIds.length > 0) {
+      formData.append("removeImageIds", JSON.stringify(removedImageIds));
+    }
 
-    Array.from(files ?? []).forEach((file) => formData.append("images", file));
+    newFiles.forEach((file) => formData.append("images", file));
     return formData;
   }
 
@@ -546,7 +614,7 @@ export default function ProductForm({ product }: { product?: Product }) {
     const formData = buildFormData();
     const finalVariants = getFinalVariantsPayload();
 
-    const fileList = Array.from(files ?? []).map((file) => ({
+    const fileList = newFiles.map((file) => ({
       file,
       name: file.name,
     }));
@@ -561,6 +629,9 @@ export default function ProductForm({ product }: { product?: Product }) {
       hasVariants,
       variantOptions: JSON.stringify(hasVariants ? variantOptions : []),
       variants: JSON.stringify(finalVariants),
+      ...(removedImageIds.length > 0
+        ? { removeImageIds: JSON.stringify(removedImageIds) }
+        : {}),
     };
 
     if (!navigator.onLine || !isOnline) {
@@ -569,6 +640,7 @@ export default function ProductForm({ product }: { product?: Product }) {
         productPayload,
         fileList.length > 0 ? fileList : undefined,
       );
+      setIsDirty(false);
       router.push("/dashboard/products");
       return;
     }
@@ -581,6 +653,7 @@ export default function ProductForm({ product }: { product?: Product }) {
         await createProduct.mutateAsync(formData);
         toast.success("Product created successfully!");
       }
+      setIsDirty(false);
       router.push("/dashboard/products");
     } catch (err: any) {
       const msg =
@@ -611,7 +684,10 @@ export default function ProductForm({ product }: { product?: Product }) {
           label="Product name"
           placeholder="e.g. Adire Silk Wrap Dress"
           value={name}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => {
+            setName(event.target.value);
+            setIsDirty(true);
+          }}
           required
         />
 
@@ -672,27 +748,98 @@ export default function ProductForm({ product }: { product?: Product }) {
           />
         </div>
 
-        <Input
-          label={product ? "Add more images" : "Product images"}
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={(event) => {
-            const selected = Array.from(event.target.files ?? []);
-            const oversized = selected.filter((f) => f.size > 15 * 1024 * 1024);
-            if (oversized.length > 0) {
-              toast.error("One or more images exceed the 15MB limit.");
-              event.target.value = "";
-              return;
+        <div className="space-y-3">
+          <Input
+            label={
+              product
+                ? `Product images (${existingImages.length + newFiles.length}/5)`
+                : `Product images (${newFiles.length}/5)`
             }
-            setFiles(event.target.files);
-          }}
-          helper={
-            product
-              ? "Existing images stay attached. New uploads are appended."
-              : "Upload up to 5 images (max 15MB each)."
-          }
-        />
+            type="file"
+            accept="image/*"
+            multiple
+            disabled={existingImages.length + newFiles.length >= 5}
+            onChange={(event) => {
+              const selected = Array.from(event.target.files ?? []);
+              const oversized = selected.filter((f) => f.size > 8 * 1024 * 1024);
+              if (oversized.length > 0) {
+                toast.error("One or more images exceed the 8MB limit.");
+                event.target.value = "";
+                return;
+              }
+              const slotsLeft = Math.max(
+                0,
+                5 - existingImages.length - newFiles.length,
+              );
+              if (selected.length > slotsLeft) {
+                toast.error(
+                  `Maximum 5 images per product (${slotsLeft} slot${slotsLeft === 1 ? "" : "s"} remaining).`,
+                );
+              }
+              const toAdd = selected.slice(0, slotsLeft);
+              if (toAdd.length > 0) {
+                setNewFiles((prev) => [...prev, ...toAdd]);
+                setIsDirty(true);
+              }
+              event.target.value = "";
+            }}
+            helper="Upload up to 5 images (max 8MB each). Click × on any preview to remove it."
+          />
+
+          {(existingImages.length > 0 || newFilePreviews.length > 0) && (
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
+              {existingImages.map((img) => (
+                <div
+                  key={img.publicId}
+                  className="relative aspect-square rounded-lg overflow-hidden border border-gray-200 bg-gray-50 group"
+                >
+                  <img
+                    src={img.url}
+                    alt={name || "Product image"}
+                    className="h-full w-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRemovedImageIds((prev) => [...prev, img.publicId]);
+                      setIsDirty(true);
+                    }}
+                    aria-label="Remove existing image"
+                    className="absolute top-1 right-1 size-5 rounded-full bg-gray-950/75 text-white flex items-center justify-center hover:bg-error-600 transition-colors cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+              {newFilePreviews.map((preview, idx) => (
+                <div
+                  key={`${preview.file.name}-${idx}`}
+                  className="relative aspect-square rounded-lg overflow-hidden border border-brand-200 bg-brand-50/30"
+                >
+                  <img
+                    src={preview.url}
+                    alt={preview.file.name}
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-1 left-1 rounded bg-brand-600/90 px-1 py-0.5 text-[9px] font-semibold text-white">
+                    New
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewFiles((prev) => prev.filter((_, i) => i !== idx));
+                      setIsDirty(true);
+                    }}
+                    aria-label={`Remove ${preview.file.name}`}
+                    className="absolute top-1 right-1 size-5 rounded-full bg-gray-950/75 text-white flex items-center justify-center hover:bg-error-600 transition-colors cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Right Column: Pricing & Simplified Fashion Variants */}

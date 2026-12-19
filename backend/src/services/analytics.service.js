@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { escapeCsvCell } from "../utils/html.js";
 import Order from "../models/orderModel.js";
 import Product from "../models/productModel.js";
 import Customer from "../models/customerModel.js";
@@ -182,8 +183,15 @@ export async function getRevenueOverview(vendorId) {
       {
         $lookup: {
           from: "invoices",
-          localField: "_id",
-          foreignField: "order",
+          let: { ordId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$order", "$$ordId"] },
+                status: { $ne: "cancelled" },
+              },
+            },
+          ],
           as: "invoices",
         },
       },
@@ -222,8 +230,15 @@ export async function getRevenueOverview(vendorId) {
       {
         $lookup: {
           from: "invoices",
-          localField: "_id",
-          foreignField: "customRequest",
+          let: { reqId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$customRequest", "$$reqId"] },
+                status: { $ne: "cancelled" },
+              },
+            },
+          ],
           as: "invoices",
         },
       },
@@ -268,9 +283,18 @@ export async function getRevenueOverview(vendorId) {
       },
     ]),
 
-    /* 7. Low stock variants count: variant.quantity <= (product.lowStockThreshold || 5) */
+    /* 7. Low stock variants count: active RTW products where variant.quantity <= threshold */
     Product.aggregate([
-      { $match: { vendor: vid } },
+      {
+        $match: {
+          vendor: vid,
+          status: "active",
+          $or: [
+            { fulfillmentType: "ready_to_wear" },
+            { fulfillmentType: { $exists: false } },
+          ],
+        },
+      },
       { $unwind: "$variants" },
       {
         $match: {
@@ -294,7 +318,7 @@ export async function getRevenueOverview(vendorId) {
       CustomRequest.countDocuments({
         vendor: vid,
         status: { $in: ["confirmed", "sourcing", "in_progress", "fitting"] },
-        $or: [{ deadline: { $lt: now } }, { deliveryDate: { $lt: now } }],
+        deadline: { $lt: now, $ne: null },
       }),
       CustomRequest.aggregate([
         {
@@ -496,8 +520,15 @@ export async function getRevenueSeries(vendorId, period = "daily", plan = "stitc
       {
         $lookup: {
           from: "invoices",
-          localField: "_id",
-          foreignField: "order",
+          let: { ordId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$order", "$$ordId"] },
+                status: { $ne: "cancelled" },
+              },
+            },
+          ],
           as: "invoices",
         },
       },
@@ -532,8 +563,15 @@ export async function getRevenueSeries(vendorId, period = "daily", plan = "stitc
       {
         $lookup: {
           from: "invoices",
-          localField: "_id",
-          foreignField: "customRequest",
+          let: { reqId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$customRequest", "$$reqId"] },
+                status: { $ne: "cancelled" },
+              },
+            },
+          ],
           as: "invoices",
         },
       },
@@ -594,6 +632,7 @@ export async function getRevenueSeries(vendorId, period = "daily", plan = "stitc
  * Top products by units sold and revenue.
  */
 export async function getTopProducts(vendorId, limit = 5) {
+  const safeLimit = Math.min(50, Math.max(1, Number.parseInt(String(limit), 10) || 5));
   const vid = new Types.ObjectId(vendorId);
 
   return Order.aggregate([
@@ -601,29 +640,35 @@ export async function getTopProducts(vendorId, limit = 5) {
     { $unwind: "$items" },
     {
       $group: {
-        _id: "$items.product",
+        _id: { $ifNull: ["$items.product", "$items.productName"] },
+        productId: { $first: "$items.product" },
         productName: { $first: "$items.productName" },
         totalSold: { $sum: "$items.quantity" },
         totalRevenue: { $sum: { $multiply: ["$items.price", "$items.quantity"] } },
       },
     },
     { $sort: { totalRevenue: -1 } },
-    { $limit: limit },
+    { $limit: safeLimit },
     {
       $lookup: {
         from: "products",
-        localField: "_id",
+        localField: "productId",
         foreignField: "_id",
         as: "productDoc",
       },
     },
     {
       $project: {
-        productId: "$_id",
+        productId: 1,
         productName: 1,
         totalSold: 1,
         totalRevenue: 1,
-        image: { $arrayElemAt: ["$productDoc.images.url", 0] },
+        image: {
+          $arrayElemAt: [
+            { $ifNull: [{ $arrayElemAt: ["$productDoc.images.url", 0] }, []] },
+            0,
+          ],
+        },
       },
     },
   ]);
@@ -925,7 +970,7 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
   if (type === "orders") {
     const orders = await Order.find({ vendor: vid })
       .sort({ createdAt: -1 })
-      .select("orderNumber customerSnapshot totalAmount depositPaid balanceOwed status createdAt items channel")
+      .select("customerSnapshot totalAmount depositPaid balanceOwed status createdAt items source")
       .lean();
 
     const headers = [
@@ -946,7 +991,7 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
       o.customerSnapshot?.name || "",
       o.customerSnapshot?.phone || "",
       o.customerSnapshot?.email || "",
-      o.channel || "direct",
+      o.source || "direct",
       o.items?.length || 0,
       o.totalAmount || 0,
       o.depositPaid || 0,
@@ -955,7 +1000,7 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
     ]);
 
     return [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(","))
       .join("\n");
   }
 
@@ -990,7 +1035,7 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
     ]);
 
     return [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(","))
       .join("\n");
   }
 
@@ -1014,7 +1059,7 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
     const rows = products.map((p) => {
       const totalQty = (p.variants || []).reduce((acc, v) => acc + (v.quantity || 0), 0);
       const variantsSummary = (p.variants || [])
-        .map((v) => `${v.size || v.color || "Variant"}: ${v.quantity || 0}`)
+        .map((v) => `${v.label || v.size || v.color || "Variant"}: ${v.quantity || 0}`)
         .join("; ");
 
       return [
@@ -1030,14 +1075,14 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
     });
 
     return [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(","))
       .join("\n");
   }
 
   if (type === "financials") {
     const [orders, customReqs, suppliers] = await Promise.all([
       Order.find({ vendor: vid, status: "completed" })
-        .select("createdAt totalAmount channel items")
+        .select("createdAt totalAmount source items")
         .lean(),
       CustomRequest.find({ vendor: vid, status: "completed" })
         .select("updatedAt agreedPrice estimatedPrice title")
@@ -1096,7 +1141,7 @@ export async function generateVendorCsvExport(vendorId, type, plan) {
     rows.sort((a, b) => (a[1] < b[1] ? 1 : -1));
 
     return [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .map((row) => row.map((cell) => escapeCsvCell(cell)).join(","))
       .join("\n");
   }
 

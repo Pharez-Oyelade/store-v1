@@ -78,4 +78,52 @@ export const createStorefrontOrderValidators = [
   body("items.*.quantity")
     .isInt({ min: 1 })
     .withMessage("Item quantity must be at least 1"),
+
+  body("items.*.variantLabel")
+    .trim()
+    .notEmpty()
+    .withMessage("Each item must specify a variant label"),
+];
+
+/* ── Storefront Custom Request Validation ───────────────────────── */
+export const createStorefrontCustomRequestValidators = [
+  body("customerName")
+    .trim()
+    .notEmpty()
+    .withMessage("Customer name is required")
+    .isLength({ min: 2, max: 100 })
+    .withMessage("Customer name must be between 2 and 100 characters"),
+
+  body("customerPhone")
+    .trim()
+    .notEmpty()
+    .withMessage("Customer phone number is required")
+    .isLength({ min: 7, max: 20 })
+    .withMessage("Please enter a valid phone number"),
+
+  body("customerEmail")
+    .optional({ values: "falsy" })
+    .trim()
+    .isEmail()
+    .withMessage("Please enter a valid email address")
+    .normalizeEmail(),
+
+  body("title")
+    .trim()
+    .notEmpty()
+    .withMessage("Style title is required")
+    .isLength({ min: 2, max: 150 })
+    .withMessage("Style title must be between 2 and 150 characters"),
+
+  body("description")
+    .optional()
+    .trim()
+    .isLength({ max: 2000 })
+    .withMessage("Description cannot exceed 2000 characters"),
+
+  body("notes")
+    .optional()
+    .trim()
+    .isLength({ max: 1000 })
+    .withMessage("Notes cannot exceed 1000 characters"),
 ];

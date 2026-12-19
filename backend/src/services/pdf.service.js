@@ -2,6 +2,7 @@ import puppeteer from "puppeteer";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { sanitizeCloudinaryUrl } from "../utils/html.js";
 
 /**
  * Detect available browser executable paths with fallback to system browsers
@@ -50,6 +51,57 @@ const getExecutablePath = () => {
 
 let browserInstance = null;
 let browserLaunchPromise = null;
+let activeUserDataDir = null;
+
+// Concurrency semaphore prevents unbounded headless Chromium tabs (OOM DoS protection)
+const MAX_CONCURRENT_PDFS = 3;
+let activePdfJobs = 0;
+const pdfWaitQueue = [];
+
+async function acquirePdfSlot() {
+  if (activePdfJobs < MAX_CONCURRENT_PDFS) {
+    activePdfJobs++;
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const idx = pdfWaitQueue.indexOf(entry);
+      if (idx !== -1) pdfWaitQueue.splice(idx, 1);
+      const err = new Error("PDF generator is busy. Please try again in a few seconds.");
+      err.statusCode = 503;
+      reject(err);
+    }, 15000);
+    const entry = () => {
+      clearTimeout(timer);
+      activePdfJobs++;
+      resolve();
+    };
+    pdfWaitQueue.push(entry);
+  });
+}
+
+function releasePdfSlot() {
+  activePdfJobs = Math.max(0, activePdfJobs - 1);
+  const next = pdfWaitQueue.shift();
+  if (next) next();
+}
+
+export const closePdfBrowser = async () => {
+  if (browserInstance) {
+    const b = browserInstance;
+    browserInstance = null;
+    browserLaunchPromise = null;
+    await b.close().catch(() => {});
+  }
+  if (activeUserDataDir) {
+    try {
+      fs.rmSync(activeUserDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    activeUserDataDir = null;
+  }
+};
 
 /**
  * Get or initialize singleton Puppeteer browser instance
@@ -64,9 +116,10 @@ export const getBrowser = async () => {
   }
 
   browserLaunchPromise = (async () => {
+    let uniqueUserDataDir = null;
     try {
       const execPath = getExecutablePath();
-      const uniqueUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vendra-puppeteer-"));
+      uniqueUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vendra-puppeteer-"));
 
       const launchOptions = {
         headless: true,
@@ -93,20 +146,8 @@ export const getBrowser = async () => {
         launchOptions.executablePath = execPath;
       }
 
-      let browser;
-      try {
-        browser = await puppeteer.launch(launchOptions);
-      } catch (launchErr) {
-        if (launchErr.message && launchErr.message.includes("Could not find Chrome")) {
-          console.warn("[PDF Service] Chrome not detected in cache. Triggering on-demand browser installation...");
-          const { downloadBrowsers } = await import("puppeteer/internal/node/install.js");
-          await downloadBrowsers();
-          console.log("[PDF Service] Chrome downloaded successfully. Retrying browser launch...");
-          browser = await puppeteer.launch(launchOptions);
-        } else {
-          throw launchErr;
-        }
-      }
+      const browser = await puppeteer.launch(launchOptions);
+      activeUserDataDir = uniqueUserDataDir;
 
       browser.on("disconnected", () => {
         browserInstance = null;
@@ -116,6 +157,7 @@ export const getBrowser = async () => {
         } catch {
           // ignore cleanup error
         }
+        if (activeUserDataDir === uniqueUserDataDir) activeUserDataDir = null;
       });
 
       browserInstance = browser;
@@ -123,6 +165,13 @@ export const getBrowser = async () => {
       return browser;
     } catch (err) {
       browserLaunchPromise = null;
+      if (uniqueUserDataDir) {
+        try {
+          fs.rmSync(uniqueUserDataDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
       console.error("[PDF Service] Failed to launch Puppeteer browser:", err.message);
       throw err;
     }
@@ -510,7 +559,7 @@ export const buildInvoiceHtml = (invoice, vendor = {}) => {
       <!-- Header -->
       <div class="header">
         <div class="brand-block">
-          ${vendor.logo?.url ? `<img src="${vendor.logo.url}" class="brand-logo" alt="Logo" />` : ""}
+          ${sanitizeCloudinaryUrl(vendor?.logo?.url) ? `<img src="${escapeHtml(sanitizeCloudinaryUrl(vendor.logo.url))}" class="brand-logo" alt="Logo" />` : ""}
           <div class="brand-title">${vendorName}</div>
           ${vendorLocation ? `<div class="brand-sub">${vendorLocation}</div>` : ""}
           ${vendorPhone ? `<div class="brand-sub">Tel: ${vendorPhone}</div>` : ""}
@@ -648,7 +697,7 @@ export const buildReceiptHtml = (invoice, vendor = {}, payment = null) => {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Payment Receipt - ${paymentRef}</title>
+  <title>Payment Receipt - ${escapeHtml(paymentRef)}</title>
   <style>
     ${COMMON_CSS}
     .receipt-hero {
@@ -748,7 +797,7 @@ export const buildReceiptHtml = (invoice, vendor = {}, payment = null) => {
       <!-- Header -->
       <div class="header">
         <div class="brand-block">
-          ${vendor.logo?.url ? `<img src="${vendor.logo.url}" class="brand-logo" alt="Logo" />` : ""}
+          ${sanitizeCloudinaryUrl(vendor?.logo?.url) ? `<img src="${escapeHtml(sanitizeCloudinaryUrl(vendor.logo.url))}" class="brand-logo" alt="Logo" />` : ""}
           <div class="brand-title">${vendorName}</div>
           ${vendorLocation ? `<div class="brand-sub">${vendorLocation}</div>` : ""}
           ${vendorPhone ? `<div class="brand-sub">Tel: ${vendorPhone}</div>` : ""}
@@ -874,26 +923,41 @@ export const buildReceiptHtml = (invoice, vendor = {}, payment = null) => {
 };
 
 /**
- * Generate PDF buffer from HTML using Puppeteer with single-page layout
+ * Generate PDF buffer from HTML using Puppeteer with strict SSRF request interception
+ * and concurrency bounding.
  */
 export const renderPdfBuffer = async (html) => {
-  const browser = await getBrowser();
-  const page = await browser.newPage();
+  await acquirePdfSlot();
+  let page = null;
 
   try {
-    // Set standard A4 portrait viewport
+    const browser = await getBrowser();
+    page = await browser.newPage();
+
+    // Block all outbound network requests except allowlisted HTTPS Cloudinary logo images (prevents SSRF)
+    await page.setRequestInterception(true);
+    page.on("request", (req) => {
+      const reqUrl = req.url();
+      if (reqUrl.startsWith("data:") || reqUrl === "about:blank") {
+        return req.continue();
+      }
+      if (req.resourceType() === "image" && sanitizeCloudinaryUrl(reqUrl)) {
+        return req.continue();
+      }
+      return req.abort("blockedbyclient");
+    });
+
     await page.setViewport({
-      width: 794, // A4 @ 96dpi approx
+      width: 794,
       height: 1123,
       deviceScaleFactor: 1.5,
     });
 
     await page.setContent(html, {
-      waitUntil: "domcontentloaded",
+      waitUntil: "networkidle0",
       timeout: 15000,
     });
 
-    // Generate single-page PDF with precise margins
     const pdfBuffer = await page.pdf({
       format: "A4",
       printBackground: true,
@@ -908,7 +972,8 @@ export const renderPdfBuffer = async (html) => {
 
     return Buffer.from(pdfBuffer);
   } finally {
-    await page.close().catch(() => {});
+    if (page) await page.close().catch(() => {});
+    releasePdfSlot();
   }
 };
 

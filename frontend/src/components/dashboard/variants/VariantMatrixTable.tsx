@@ -280,11 +280,15 @@ export default function VariantMatrixTable({
                             {variant.fit}
                           </span>
                         )}
-                        {!variant.size && !variant.color && !variant.length && (
-                          <span className="text-xs font-semibold text-gray-800">
-                            {variant.label || "Variant"}
-                          </span>
-                        )}
+                        {!variant.size &&
+                          !variant.color &&
+                          !variant.length &&
+                          !variant.sleeve &&
+                          !variant.fit && (
+                            <span className="text-xs font-semibold text-gray-800">
+                              {variant.label || "Variant"}
+                            </span>
+                          )}
                       </div>
                     </div>
 
@@ -441,7 +445,9 @@ export default function VariantMatrixTable({
                           )}
                           {!variant.size &&
                             !variant.color &&
-                            !variant.length && (
+                            !variant.length &&
+                            !variant.sleeve &&
+                            !variant.fit && (
                               <span className="font-semibold text-gray-800">
                                 {variant.label || "Variant"}
                               </span>

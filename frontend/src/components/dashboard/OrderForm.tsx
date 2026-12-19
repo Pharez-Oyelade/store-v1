@@ -27,6 +27,8 @@ import { generateLocalId } from "@/lib/offline/outbox";
 import { formatCurrency } from "@/lib/utils";
 import { OrderSource, ProductStatus, type Product, type Order } from "@/types";
 import PostCreationInvoiceModal from "@/components/dashboard/PostCreationInvoiceModal";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import toast from "react-hot-toast";
 
 interface OrderItemDraft {
   productId: string;
@@ -84,6 +86,30 @@ export default function OrderForm() {
   const total = itemsSubtotal + parsedDeliveryFee;
   const balance = Math.max(0, total - (Number(depositPaid) || 0));
 
+  const isDirty = Boolean(
+    !createdOrder &&
+      (customerName.trim() ||
+        customerPhone.trim() ||
+        notes.trim() ||
+        items.some((i) => i.productId || i.productName.trim())),
+  );
+  useUnsavedChanges(isDirty);
+
+  function getCumulativeUsedQty(
+    productId: string,
+    variantLabel: string,
+    excludeIndex?: number,
+  ) {
+    if (!productId) return 0;
+    return items.reduce((sum, item, idx) => {
+      if (idx === excludeIndex) return sum;
+      if (item.productId === productId && item.variantLabel === variantLabel) {
+        return sum + (Number(item.quantity) || 0);
+      }
+      return sum;
+    }, 0);
+  }
+
   function handleCustomerSelect(customerId: string) {
     setSelectedCustomerId(customerId);
     if (customerId === "") {
@@ -101,11 +127,9 @@ export default function OrderForm() {
       setCustomerName(customer.name);
       setCustomerPhone(customer.phone);
       setCustomerEmail(customer.email ?? "");
-      if (customer.deliveryAddress) {
-        setDeliveryStreet(customer.deliveryAddress.street || "");
-        setDeliveryCity(customer.deliveryAddress.city || "");
-        setDeliveryState(customer.deliveryAddress.state || "");
-      }
+      setDeliveryStreet(customer.deliveryAddress?.street || "");
+      setDeliveryCity(customer.deliveryAddress?.city || "");
+      setDeliveryState(customer.deliveryAddress?.state || "");
     }
   }
 
@@ -126,13 +150,23 @@ export default function OrderForm() {
       });
       return;
     }
-    const variant = product.variants[0];
-    const maxQty = variant?.quantity;
+    const variant =
+      product.variants.find((v) => v.quantity > 0) || product.variants[0];
+    const remainingStock =
+      variant?.quantity !== undefined
+        ? Math.max(
+            0,
+            variant.quantity -
+              getCumulativeUsedQty(product._id, variant.label, index),
+          )
+        : undefined;
     const currentQty = Number(items[index]?.quantity) || 1;
     const newQty =
-      maxQty !== undefined && maxQty > 0 && currentQty > maxQty
-        ? maxQty
-        : currentQty;
+      remainingStock !== undefined && remainingStock > 0
+        ? Math.min(currentQty, remainingStock)
+        : remainingStock === 0
+          ? 0
+          : currentQty;
     updateItem(index, {
       productId: product._id,
       productName: product.name,
@@ -150,12 +184,21 @@ export default function OrderForm() {
     const variant = product?.variants.find(
       (item) => item.label === variantLabel,
     );
-    const maxQty = variant?.quantity;
+    const remainingStock =
+      product && variant?.quantity !== undefined
+        ? Math.max(
+            0,
+            variant.quantity -
+              getCumulativeUsedQty(product._id, variant.label, index),
+          )
+        : variant?.quantity;
     const currentQty = Number(items[index]?.quantity) || 1;
     const newQty =
-      maxQty !== undefined && maxQty > 0 && currentQty > maxQty
-        ? maxQty
-        : currentQty;
+      remainingStock !== undefined && remainingStock > 0
+        ? Math.min(currentQty, remainingStock)
+        : remainingStock === 0
+          ? 0
+          : currentQty;
     updateItem(index, {
       variantLabel,
       price: variant?.price ?? 0,
@@ -197,6 +240,58 @@ export default function OrderForm() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    const parsedDeposit = Number(depositPaid) || 0;
+    if (parsedDeposit > total) {
+      toast.error(
+        `Deposit (${formatCurrency(parsedDeposit)}) cannot exceed order total (${formatCurrency(total)})`,
+      );
+      return;
+    }
+
+    // Validate cumulative stock per product+variant across all rows
+    const requestedTotals = new Map<
+      string,
+      { qty: number; available: number; label: string }
+    >();
+    for (const item of items) {
+      const qty = Number(item.quantity) || 0;
+      if (qty <= 0) {
+        toast.error(
+          `Quantity for "${item.productName || "item"}" must be at least 1`,
+        );
+        return;
+      }
+      if (!item.productId) continue;
+      const prod = productList.find((p) => p._id === item.productId);
+      const resolvedVariant =
+        prod?.variants.find((v) => v.label === item.variantLabel) ||
+        prod?.variants?.[0];
+      if (resolvedVariant && typeof resolvedVariant.quantity === "number") {
+        const key = `${item.productId}:${resolvedVariant.label}`;
+        const prev = requestedTotals.get(key) || {
+          qty: 0,
+          available: resolvedVariant.quantity,
+          label: `${prod?.name || item.productName} (${resolvedVariant.label})`,
+        };
+        prev.qty += qty;
+        requestedTotals.set(key, prev);
+      }
+    }
+
+    for (const entry of requestedTotals.values()) {
+      if (entry.available <= 0) {
+        toast.error(`${entry.label} is out of stock.`);
+        return;
+      }
+      if (entry.qty > entry.available) {
+        toast.error(
+          `Only ${entry.available} in stock for ${entry.label} (requested ${entry.qty}).`,
+        );
+        return;
+      }
+    }
+
     const hasDelivery = Boolean(
       deliveryStreet.trim() || deliveryCity.trim() || deliveryState.trim(),
     );
@@ -204,7 +299,7 @@ export default function OrderForm() {
       customerName,
       customerPhone,
       customerEmail,
-      depositPaid: Number(depositPaid) || 0,
+      depositPaid: parsedDeposit,
       deliveryFee: parsedDeliveryFee,
       deliveryAddress: hasDelivery
         ? {
@@ -222,17 +317,11 @@ export default function OrderForm() {
           prod?.variants?.[0];
         const resolvedVariantLabel =
           item.variantLabel || resolvedVariant?.label || "";
-        const maxStock = resolvedVariant?.quantity;
-        const rawQty = Number(item.quantity) || 1;
-        const quantity =
-          maxStock !== undefined && maxStock > 0
-            ? Math.min(rawQty, maxStock)
-            : rawQty;
         return {
           ...item,
           variantLabel: resolvedVariantLabel,
           price: Number(item.price) || 0,
-          quantity,
+          quantity: Number(item.quantity) || 1,
         };
       }),
     };
@@ -419,7 +508,15 @@ export default function OrderForm() {
             const selectedVariant =
               product?.variants.find((v) => v.label === item.variantLabel) ||
               product?.variants?.[0];
-            const maxStock = selectedVariant?.quantity;
+            const rawStock = selectedVariant?.quantity;
+            const usedElsewhere =
+              product && selectedVariant
+                ? getCumulativeUsedQty(product._id, selectedVariant.label, index)
+                : 0;
+            const maxStock =
+              rawStock !== undefined
+                ? Math.max(0, rawStock - usedElsewhere)
+                : undefined;
             return (
               <div
                 key={index}
@@ -484,8 +581,15 @@ export default function OrderForm() {
                           }
                         >
                           {product.variants.map((variant) => (
-                            <option key={variant.label} value={variant.label}>
-                              {variant.label} · {variant.quantity} left
+                            <option
+                              key={variant.label}
+                              value={variant.label}
+                              disabled={variant.quantity <= 0}
+                            >
+                              {variant.label} ·{" "}
+                              {variant.quantity <= 0
+                                ? "Out of stock"
+                                : `${variant.quantity} left`}
                             </option>
                           ))}
                         </NativeSelect>
@@ -523,12 +627,9 @@ export default function OrderForm() {
                       }
                       type="number"
                       min={1}
-                      max={
-                        maxStock !== undefined
-                          ? Math.max(1, maxStock)
-                          : undefined
-                      }
-                      placeholder="1"
+                      max={maxStock !== undefined ? maxStock : undefined}
+                      disabled={maxStock === 0}
+                      placeholder={maxStock === 0 ? "0" : "1"}
                       value={item.quantity}
                       onChange={(event) => {
                         const val =
@@ -538,7 +639,6 @@ export default function OrderForm() {
                         if (
                           val !== "" &&
                           maxStock !== undefined &&
-                          maxStock > 0 &&
                           val > maxStock
                         ) {
                           updateItem(index, { quantity: maxStock });
@@ -578,12 +678,18 @@ export default function OrderForm() {
           label="Deposit paid"
           type="number"
           min={0}
+          max={total > 0 ? total : undefined}
           placeholder="0"
           value={depositPaid}
           onChange={(event) =>
             setDepositPaid(
               event.target.value === "" ? "" : Number(event.target.value),
             )
+          }
+          error={
+            Number(depositPaid) > total
+              ? `Cannot exceed total (${formatCurrency(total)})`
+              : undefined
           }
         />
 

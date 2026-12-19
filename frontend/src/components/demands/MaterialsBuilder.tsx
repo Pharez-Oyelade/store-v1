@@ -14,7 +14,7 @@ export default function MaterialsBuilder({
   materials = [],
   onChange,
 }: MaterialsBuilderProps) {
-  const { data: suppliersData } = useSuppliers();
+  const { data: suppliersData } = useSuppliers({ limit: 100 });
   const suppliers = suppliersData?.suppliers || [];
 
   const [name, setName] = useState("");
@@ -43,6 +43,13 @@ export default function MaterialsBuilder({
 
   const handleRemove = (index: number) => {
     onChange(materials.filter((_, idx) => idx !== index));
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleAdd(e);
+    }
   };
 
   const handleToggleAcquired = (index: number) => {
@@ -141,6 +148,7 @@ export default function MaterialsBuilder({
             placeholder="Fabric / Material Name (e.g. Aso-Oke Navy)"
             value={name}
             onChange={(e) => setName(e.target.value)}
+            onKeyDown={handleInputKeyDown}
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:border-brand-700"
           />
         </div>
@@ -152,6 +160,7 @@ export default function MaterialsBuilder({
               placeholder="Qty (e.g. 5 yds)"
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
+              onKeyDown={handleInputKeyDown}
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:border-brand-700"
             />
           </div>
@@ -164,6 +173,7 @@ export default function MaterialsBuilder({
               onChange={(e) =>
                 setEstimatedCost(e.target.value === "" ? "" : Number(e.target.value))
               }
+              onKeyDown={handleInputKeyDown}
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:border-brand-700"
             />
           </div>

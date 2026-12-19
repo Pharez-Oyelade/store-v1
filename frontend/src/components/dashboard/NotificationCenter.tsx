@@ -39,8 +39,11 @@ export default function NotificationCenter() {
   return (
     <div className="relative" ref={dropdownRef}>
       <button
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 rounded-full text-gray-500 hover:bg-gray-100 hover:text-gray-900 transition-colors focus:outline-none"
+        aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
+        aria-expanded={isOpen}
+        className="relative p-2 rounded-full text-gray-500 hover:bg-gray-100 hover:text-gray-900 transition-colors focus-visible:ring-2 focus-visible:ring-brand-500"
       >
         <Bell className="w-6 h-6" />
         {unreadCount > 0 && (
@@ -56,8 +59,9 @@ export default function NotificationCenter() {
             <h3 className="font-semibold text-gray-900 dark:text-white">Notifications</h3>
             {unreadCount > 0 && (
               <button 
+                type="button"
                 onClick={handleReadAll}
-                className="text-xs text-brand-purple hover:text-brand-600 font-medium"
+                className="text-xs text-brand-600 hover:text-brand-700 font-medium"
               >
                 Mark all as read
               </button>
@@ -98,7 +102,7 @@ export default function NotificationCenter() {
                         <Link 
                           href={notif.actionUrl}
                           onClick={() => { setIsOpen(false); handleRead(notif._id); }}
-                          className="mt-2 inline-flex items-center text-xs font-medium text-brand-purple hover:underline"
+                          className="mt-2 inline-flex items-center text-xs font-medium text-brand-600 hover:underline"
                         >
                           View Details <ExternalLink className="w-3 h-3 ml-1" />
                         </Link>
@@ -106,9 +110,11 @@ export default function NotificationCenter() {
                     </div>
                     {!notif.isRead && (
                       <button 
+                        type="button"
                         onClick={() => handleRead(notif._id)}
-                        className="w-6 h-6 rounded-full flex items-center justify-center text-brand-purple hover:bg-brand-100 shrink-0 self-center"
+                        className="w-6 h-6 rounded-full flex items-center justify-center text-brand-600 hover:bg-brand-100 shrink-0 self-center"
                         title="Mark as read"
+                        aria-label="Mark notification as read"
                       >
                         <Check className="w-4 h-4" />
                       </button>

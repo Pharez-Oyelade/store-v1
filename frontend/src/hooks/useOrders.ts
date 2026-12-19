@@ -71,6 +71,7 @@ export function useCreateOrder() {
     mutationFn: (data: OrderFormValues) => apiPost<Order>("/orders", data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ORDER_KEYS.all });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: CUSTOMER_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
@@ -90,6 +91,7 @@ export function useUpdateOrder(id: string) {
     mutationFn: (data: Partial<Order>) => apiPut<Order>(`/orders/${id}`, data),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ORDER_KEYS.all });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: CUSTOMER_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
@@ -110,6 +112,7 @@ export function useDeleteOrder() {
     mutationFn: (id: string) => apiDelete(`/orders/${id}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ORDER_KEYS.all });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: CUSTOMER_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ["vendor-badge-counts"] });

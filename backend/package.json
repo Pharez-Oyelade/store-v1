@@ -10,7 +10,8 @@
     "build": "node node_modules/puppeteer/install.mjs",
     "postinstall": "node node_modules/puppeteer/install.mjs",
     "start": "node server.js",
-    "server": "nodemon server.js"
+    "server": "nodemon server.js",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "@google/genai": "^1.52.0",

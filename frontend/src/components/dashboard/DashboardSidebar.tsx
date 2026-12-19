@@ -46,7 +46,6 @@ export const NAV_ITEMS = [
     label: "Storefront",
     href: "/dashboard/storefront",
     icon: Store,
-    badge: "Soon",
   },
   { label: "Settings", href: "/dashboard/settings", icon: Settings },
 ];
@@ -108,7 +107,14 @@ export default function DashboardSidebar() {
 
       idleCallback(async () => {
         try {
-          const cache = "caches" in window ? await caches.open("vendra-cache-v5") : null;
+          const pageCache =
+            "caches" in window
+              ? await caches.open("vendra-user-pages-v6")
+              : null;
+          const staticCache =
+            "caches" in window
+              ? await caches.open("vendra-static-v6")
+              : null;
 
           // Process sequentially to prevent network connection starvation
           for (const route of coreRoutes) {
@@ -120,8 +126,8 @@ export default function DashboardSidebar() {
               router.prefetch(route);
             } catch {}
 
-            // 2. Pre-cache HTML documents and canonical RSC streams in Service Worker cache (v5)
-            if (cache) {
+            // 2. Pre-cache HTML documents and canonical RSC streams in user page cache (v6)
+            if (pageCache) {
               try {
                 // Pre-cache full HTML document for reload (F5)
                 const res = await fetch(route, {
@@ -129,18 +135,18 @@ export default function DashboardSidebar() {
                   cache: "no-cache",
                 });
                 
-                if (res.ok) {
+                if (res.ok && !res.redirected) {
                   const htmlText = await res.text();
                   const htmlHeaders = {
                     "Content-Type":
                       res.headers.get("Content-Type") ||
                       "text/html; charset=utf-8",
                   };
-                  await cache.put(
+                  await pageCache.put(
                     route,
                     new Response(htmlText, { headers: htmlHeaders }),
                   );
-                  await cache.put(
+                  await pageCache.put(
                     window.location.origin + route,
                     new Response(htmlText, { headers: htmlHeaders }),
                   );
@@ -150,7 +156,7 @@ export default function DashboardSidebar() {
                     /\/_next\/static\/chunks\/[a-zA-Z0-9_\-\.\/]+\.js/g,
                   );
                   
-                  if (chunkMatches) {
+                  if (chunkMatches && staticCache) {
                     await Promise.allSettled(
                       chunkMatches.map(async (chunkPath) => {
                         try {
@@ -158,8 +164,8 @@ export default function DashboardSidebar() {
                             cache: "no-cache",
                           });
                           if (chunkRes.ok) {
-                            await cache.put(chunkPath, chunkRes.clone());
-                            await cache.put(
+                            await staticCache.put(chunkPath, chunkRes.clone());
+                            await staticCache.put(
                               window.location.origin + chunkPath,
                               chunkRes,
                             );
@@ -176,13 +182,13 @@ export default function DashboardSidebar() {
                   credentials: "same-origin",
                 });
                 
-                if (rscRes.ok) {
+                if (rscRes.ok && !rscRes.redirected) {
                   const rscText = await rscRes.text();
                   const rscHeaders = {
                     "Content-Type":
                       rscRes.headers.get("Content-Type") || "text/x-component",
                   };
-                  await cache.put(
+                  await pageCache.put(
                     window.location.origin + route + "__rsc__",
                     new Response(rscText, { headers: rscHeaders }),
                   );
@@ -192,7 +198,7 @@ export default function DashboardSidebar() {
                     /static\/chunks\/[a-zA-Z0-9_\-\.\/]+\.js/g,
                   );
                   
-                  if (rscChunks) {
+                  if (rscChunks && staticCache) {
                     await Promise.allSettled(
                       rscChunks.map(async (relPath) => {
                         try {
@@ -201,8 +207,8 @@ export default function DashboardSidebar() {
                             cache: "no-cache",
                           });
                           if (cRes.ok) {
-                            await cache.put(chunkUrl, cRes.clone());
-                            await cache.put(
+                            await staticCache.put(chunkUrl, cRes.clone());
+                            await staticCache.put(
                               window.location.origin + chunkUrl,
                               cRes,
                             );
@@ -332,16 +338,23 @@ export default function DashboardSidebar() {
               href={item.href}
               prefetch={true}
               className={cn(
-                "flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150",
+                "group flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150",
                 active
-                  ? "bg-brand-500/20 text-white"
-                  : "text-gray-400 hover:text-white hover:bg-white/5",
+                  ? "bg-brand-500/25 text-white ring-1 ring-brand-400/30"
+                  : "text-gray-300 hover:text-white hover:bg-white/5",
                 collapsed && "justify-center px-0",
               )}
             >
               <div className="flex items-center gap-3">
                 <div className="relative shrink-0 flex items-center justify-center">
-                  <Icon className="w-5 h-5 shrink-0 text-white" />
+                  <Icon
+                    className={cn(
+                      "w-5 h-5 shrink-0 transition-colors",
+                      active
+                        ? "text-white"
+                        : "text-gray-400 group-hover:text-white",
+                    )}
+                  />
                   {collapsed && actionBadge && (
                     <span
                       className={cn(
@@ -354,10 +367,21 @@ export default function DashboardSidebar() {
                     </span>
                   )}
                 </div>
-                {!collapsed && <span className="text-white">{item.label}</span>}
+                {!collapsed && (
+                  <span
+                    className={cn(
+                      "transition-colors",
+                      active
+                        ? "text-white font-semibold"
+                        : "text-gray-300 group-hover:text-white",
+                    )}
+                  >
+                    {item.label}
+                  </span>
+                )}
               </div>
-              {!collapsed && (
-                actionBadge ? (
+              {!collapsed &&
+                (actionBadge ? (
                   <span
                     className={cn(
                       "text-[10px] font-bold px-2 py-0.5 rounded-full text-white shadow-xs min-w-[20px] text-center",
@@ -366,12 +390,7 @@ export default function DashboardSidebar() {
                   >
                     {actionBadge.count > 99 ? "99+" : actionBadge.count}
                   </span>
-                ) : item.badge ? (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                    {item.badge}
-                  </span>
-                ) : null
-              )}
+                ) : null)}
             </Link>
           );
         })}

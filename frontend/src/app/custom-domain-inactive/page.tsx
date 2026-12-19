@@ -8,6 +8,9 @@ import { Globe, ArrowRight, ShieldCheck, HelpCircle } from "lucide-react";
 function InactiveDomainContent() {
   const searchParams = useSearchParams();
   const domain = searchParams.get("domain") || "this domain";
+  const mainPlatformUrl = (
+    process.env.NEXT_PUBLIC_FRONTEND_URL || "https://tryvendra.ng"
+  ).replace(/\/$/, "");
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-stone-900 flex flex-col justify-between p-6 sm:p-12">
@@ -21,12 +24,12 @@ function InactiveDomainContent() {
           </span>
         </Link>
 
-        <Link
-          href="/login"
+        <a
+          href={`${mainPlatformUrl}/login`}
           className="text-xs font-bold text-stone-700 hover:text-stone-950 transition-colors"
         >
           Vendor Login &rarr;
-        </Link>
+        </a>
       </header>
 
       <main className="max-w-xl mx-auto w-full my-auto py-12 text-center space-y-6">
@@ -60,13 +63,13 @@ function InactiveDomainContent() {
         </div>
 
         <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-          <Link
-            href="/login"
+          <a
+            href={`${mainPlatformUrl}/login`}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl bg-gray-950 hover:bg-stone-800 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-md"
           >
             <span>Open Vendor Dashboard</span>
             <ArrowRight size={14} />
-          </Link>
+          </a>
           <Link
             href="https://tryvendra.ng"
             className="w-full sm:w-auto inline-flex items-center justify-center py-3 px-6 rounded-xl border border-stone-300 hover:bg-stone-100 text-stone-800 font-semibold text-xs transition-colors"

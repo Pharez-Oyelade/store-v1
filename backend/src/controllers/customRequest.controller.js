@@ -1,6 +1,7 @@
 import CustomRequest from "../models/customRequestModel.js";
 import Customer from "../models/customerModel.js";
 import Supplier from "../models/supplierModel.js";
+import TeamMember from "../models/teamMemberModel.js";
 import Invoice from "../models/invoiceModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
@@ -8,6 +9,39 @@ import { deleteImages, uploadMultipleImages } from "../services/cloudinary.servi
 import { buildCustomRequestWhatsAppLink } from "../services/whatsapp.service.js";
 import { createNotification } from "../services/notification.service.js";
 import { escapeRegex } from "../utils/escapeRegex.js";
+import { parsePagination, buildPaginationMeta } from "../utils/pagination.js";
+
+const ALLOWED_REQUEST_SORTS = ["createdAt", "updatedAt", "deadline", "agreedPrice", "estimatedPrice", "status"];
+
+/* ── Helper: Verify vendor-owned assignedTailor & materials[].supplier ── */
+async function validateCustomRequestRelations(vendorId, { assignedTailor, materials }) {
+  if (assignedTailor && assignedTailor !== "unassigned") {
+    const ownedTailor = await TeamMember.exists({ _id: assignedTailor, vendor: vendorId });
+    if (!ownedTailor) {
+      return "Assigned team member does not belong to your workspace";
+    }
+  }
+
+  if (Array.isArray(materials) && materials.length > 0) {
+    const supplierIds = materials
+      .map((m) => (m?.supplier && typeof m.supplier === "object" ? m.supplier._id : m?.supplier))
+      .filter(Boolean)
+      .map(String);
+
+    if (supplierIds.length > 0) {
+      const uniqueIds = [...new Set(supplierIds)];
+      const ownedCount = await Supplier.countDocuments({
+        _id: { $in: uniqueIds },
+        vendor: vendorId,
+      });
+      if (ownedCount !== uniqueIds.length) {
+        return "One or more selected suppliers do not belong to your workspace";
+      }
+    }
+  }
+
+  return null;
+}
 
 /* ── Helper: Normalize measurements object/map safely ───────────── */
 function normalizeMeasurements(raw) {
@@ -38,51 +72,81 @@ function normalizeMeasurements(raw) {
   return {};
 }
 
-/* ── Helper: Sync bespoke materials to chosen suppliers ────────── */
+/* ── Helper: Sync bespoke materials to chosen suppliers by stable material._id ── */
 async function syncSupplierMaterials(customRequest) {
-
-  if (!customRequest.materials || !Array.isArray(customRequest.materials)) return;
-
   const vendorId = customRequest.vendor;
+  const reqIdStr = customRequest._id.toString();
+  const materials = Array.isArray(customRequest.materials) ? customRequest.materials : [];
 
-  for (let idx = 0; idx < customRequest.materials.length; idx++) {
-    const mat = customRequest.materials[idx];
-    if (mat.supplier) {
-      const supplierId = typeof mat.supplier === "object" ? mat.supplier._id : mat.supplier;
-      if (supplierId) {
-        const supplier = await Supplier.findOne({ _id: supplierId, vendor: vendorId });
-        if (supplier) {
-          let purchase = supplier.purchases.find(
-            (p) =>
-              p.customRequest &&
-              p.customRequest.toString() === customRequest._id.toString() &&
-              p.materialIndex === idx
-          );
+  // Map supplierId -> active material keys for this customRequest
+  const activeBySupplier = new Map();
 
-          const cost = Number(mat.estimatedCost) || 0;
-          const isAcquired = Boolean(mat.acquired);
-          const desc = `Bespoke: ${customRequest.title} (${mat.name}${mat.quantity ? " - " + mat.quantity : ""})`;
+  for (let idx = 0; idx < materials.length; idx++) {
+    const mat = materials[idx];
+    const supplierId = mat.supplier
+      ? (typeof mat.supplier === "object" ? mat.supplier._id : mat.supplier)?.toString()
+      : null;
 
-          if (purchase) {
-            purchase.description = desc;
-            purchase.amount = cost;
-            purchase.paidAmount = isAcquired ? cost : 0;
-            purchase.status = isAcquired ? "delivered" : "ordered";
-          } else {
-            supplier.purchases.push({
-              description: desc,
-              amount: cost,
-              paidAmount: isAcquired ? cost : 0,
-              status: isAcquired ? "delivered" : "ordered",
-              date: customRequest.createdAt || new Date(),
-              customRequest: customRequest._id,
-              materialIndex: idx,
-            });
-          }
+    if (!supplierId) continue;
 
-          await supplier.save();
-        }
-      }
+    const matKey = mat._id ? mat._id.toString() : `idx_${idx}`;
+    if (!activeBySupplier.has(supplierId)) activeBySupplier.set(supplierId, new Set());
+    activeBySupplier.get(supplierId).add(matKey);
+
+    const supplier = await Supplier.findOne({ _id: supplierId, vendor: vendorId });
+    if (!supplier) continue;
+
+    const purchase = supplier.purchases.find(
+      (p) =>
+        p.customRequest &&
+        p.customRequest.toString() === reqIdStr &&
+        ((p.materialId && p.materialId === matKey) ||
+          (!p.materialId && p.materialIndex === idx))
+    );
+
+    const cost = Number(mat.estimatedCost) || 0;
+    const isAcquired = Boolean(mat.acquired);
+    const desc = `Bespoke: ${customRequest.title} (${mat.name}${mat.quantity ? " - " + mat.quantity : ""})`;
+
+    if (purchase) {
+      purchase.materialId = matKey;
+      purchase.materialIndex = idx;
+      purchase.description = desc;
+      purchase.amount = cost;
+      purchase.paidAmount = isAcquired ? cost : 0;
+      purchase.status = isAcquired ? "delivered" : "ordered";
+    } else {
+      supplier.purchases.push({
+        description: desc,
+        amount: cost,
+        paidAmount: isAcquired ? cost : 0,
+        status: isAcquired ? "delivered" : "ordered",
+        date: customRequest.createdAt || new Date(),
+        customRequest: customRequest._id,
+        materialId: matKey,
+        materialIndex: idx,
+      });
+    }
+
+    await supplier.save();
+  }
+
+  // Clean up orphaned purchases on suppliers that previously held materials for this request
+  const linkedSuppliers = await Supplier.find({
+    vendor: vendorId,
+    "purchases.customRequest": customRequest._id,
+  });
+
+  for (const supplier of linkedSuppliers) {
+    const allowedKeys = activeBySupplier.get(supplier._id.toString()) || new Set();
+    const beforeLen = supplier.purchases.length;
+    supplier.purchases = supplier.purchases.filter((p) => {
+      if (!p.customRequest || p.customRequest.toString() !== reqIdStr) return true;
+      const key = p.materialId || `idx_${p.materialIndex}`;
+      return allowedKeys.has(key);
+    });
+    if (supplier.purchases.length !== beforeLen) {
+      await supplier.save();
     }
   }
 }
@@ -91,14 +155,19 @@ async function syncSupplierMaterials(customRequest) {
 export const getCustomRequests = asyncHandler(async (req, res) => {
   const vendorId = req.vendor._id;
   const {
-    page = 1,
-    limit = 20,
     status,
     search,
     category,
-    sort = "createdAt",
     order = "desc",
   } = req.query;
+
+  const { page, limit, skip, sort } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 100,
+    allowedSorts: ALLOWED_REQUEST_SORTS,
+    defaultSort: "createdAt",
+  });
 
   const filter = { vendor: vendorId };
 
@@ -114,7 +183,6 @@ export const getCustomRequests = asyncHandler(async (req, res) => {
     ];
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
   const sortDir = order === "asc" ? 1 : -1;
 
   const [requestsRaw, total] = await Promise.all([
@@ -123,7 +191,7 @@ export const getCustomRequests = asyncHandler(async (req, res) => {
       .populate("assignedTailor", "name email phone role")
       .sort({ [sort]: sortDir })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limit)
       .lean(),
     CustomRequest.countDocuments(filter),
   ]);
@@ -327,6 +395,15 @@ export const createCustomRequest = asyncHandler(async (req, res) => {
     await customer.save();
   }
 
+  // Validate ownership of assignedTailor & materials[].supplier before uploading/creating
+  const relationErr = await validateCustomRequestRelations(vendorId, {
+    assignedTailor,
+    materials: parsedMaterials,
+  });
+  if (relationErr) {
+    return sendError(res, relationErr, 400);
+  }
+
   // Upload reference images if any (with automatic rollback on partial failure)
   const referenceImages = await uploadMultipleImages(req.files || []);
 
@@ -421,20 +498,28 @@ export const updateCustomRequest = asyncHandler(async (req, res) => {
     assignedTailor,
   } = req.body;
 
-  // Process newly uploaded reference images (with automatic rollback on partial failure)
-  const newImages = await uploadMultipleImages(req.files || []);
-
-  // Remove images if requested
-  if (removeImageIds) {
-    const idsToRemove = Array.isArray(removeImageIds) ? removeImageIds : [removeImageIds];
-    await deleteImages(idsToRemove);
-    customRequest.referenceImages = customRequest.referenceImages.filter(
-      (img) => !idsToRemove.includes(img.publicId)
-    );
+  // 1. Validate inputs, JSON payloads, business guards & cross-tenant relations BEFORE touching Cloudinary
+  let parsedMaterials = undefined;
+  if (materials !== undefined) {
+    if (typeof materials === "string") {
+      try {
+        parsedMaterials = JSON.parse(materials);
+      } catch {
+        return sendError(res, "Invalid JSON format for materials", 400);
+      }
+    } else if (Array.isArray(materials)) {
+      parsedMaterials = materials;
+    } else {
+      return sendError(res, "Materials must be an array", 400);
+    }
   }
 
-  if (newImages.length > 0) {
-    customRequest.referenceImages = [...customRequest.referenceImages, ...newImages].slice(0, 5);
+  const relationErr = await validateCustomRequestRelations(req.vendor._id, {
+    assignedTailor,
+    materials: parsedMaterials,
+  });
+  if (relationErr) {
+    return sendError(res, relationErr, 400);
   }
 
   let targetStatus = status !== undefined ? status : prevStatus;
@@ -449,13 +534,37 @@ export const updateCustomRequest = asyncHandler(async (req, res) => {
     targetStatus = "confirmed";
   }
 
-  // L8: Guard against completing bespoke demand with unpaid balance
+  // Guard against completing bespoke demand with unpaid balance
   if (targetStatus === "completed" && remainingBalance > 0) {
     return sendError(
       res,
       `Cannot mark bespoke demand as completed while a balance of ₦${remainingBalance.toLocaleString()} is still due. Please record full payment before completing the order.`,
       400
     );
+  }
+
+  // 2. Process Cloudinary uploads & vendor-owned image removals after validation passes
+  const newImages = await uploadMultipleImages(req.files || []);
+
+  if (removeImageIds) {
+    const requestedIds = Array.isArray(removeImageIds) ? removeImageIds : [removeImageIds];
+    const ownedIds = new Set(customRequest.referenceImages.map((img) => img.publicId));
+    const safeIdsToRemove = requestedIds.filter((id) => ownedIds.has(id));
+    if (safeIdsToRemove.length > 0) {
+      await deleteImages(safeIdsToRemove);
+      customRequest.referenceImages = customRequest.referenceImages.filter(
+        (img) => !safeIdsToRemove.includes(img.publicId)
+      );
+    }
+  }
+
+  if (newImages.length > 0) {
+    const combined = [...customRequest.referenceImages, ...newImages];
+    const excess = combined.slice(5);
+    if (excess.length > 0) {
+      await deleteImages(excess.map((img) => img.publicId)).catch(() => {});
+    }
+    customRequest.referenceImages = combined.slice(0, 5);
   }
 
   if (title !== undefined) customRequest.title = title;
@@ -473,15 +582,15 @@ export const updateCustomRequest = asyncHandler(async (req, res) => {
       assignedTailor === "unassigned" || !assignedTailor ? null : assignedTailor;
   }
 
-  // L9: Record completion timestamp
+  // Record completion timestamp
   if (targetStatus === "completed" && !customRequest.completedAt) {
     customRequest.completedAt = new Date();
   } else if (targetStatus !== "completed") {
     customRequest.completedAt = null;
   }
 
-  if (materials !== undefined) {
-    customRequest.materials = typeof materials === "string" ? JSON.parse(materials) : materials;
+  if (parsedMaterials !== undefined) {
+    customRequest.materials = parsedMaterials;
   }
 
   if (measurements !== undefined) {
@@ -491,10 +600,10 @@ export const updateCustomRequest = asyncHandler(async (req, res) => {
   await customRequest.save();
   await customRequest.populate("assignedTailor", "name email phone role");
 
-  // Cancel any active linked invoices if bespoke demand is cancelled
+  // Cancel only UNPAID linked invoices if bespoke demand is cancelled
   if (targetStatus === "cancelled") {
     await Invoice.updateMany(
-      { customRequest: customRequest._id, status: { $ne: "cancelled" } },
+      { customRequest: customRequest._id, totalPaid: { $lte: 0 }, status: { $ne: "cancelled" } },
       { $set: { status: "cancelled" } }
     );
   }
@@ -502,7 +611,7 @@ export const updateCustomRequest = asyncHandler(async (req, res) => {
   // Sync supplier purchases
   await syncSupplierMaterials(customRequest);
 
-  // If status changed, notify and check if completed to update customer stats
+  // If status changed, notify and synchronize customer LTV/orderCount on both completion & reversion
   if (targetStatus !== prevStatus) {
     await createNotification(customRequest.vendor, {
       title: "Bespoke Status Updated",
@@ -511,12 +620,24 @@ export const updateCustomRequest = asyncHandler(async (req, res) => {
       actionUrl: `/dashboard/demands/${customRequest._id}`,
     });
 
-    if (targetStatus === "completed" && prevStatus !== "completed" && customRequest.customer) {
+    if (customRequest.customer) {
       const finalRevenue = customRequest.agreedPrice || customRequest.estimatedPrice || 0;
-      await Customer.findByIdAndUpdate(customRequest.customer, {
-        $inc: { ltv: finalRevenue, orderCount: 1 },
-        $set: { lastOrderDate: new Date() },
-      });
+      if (targetStatus === "completed" && prevStatus !== "completed") {
+        await Customer.findByIdAndUpdate(customRequest.customer, {
+          $inc: { ltv: finalRevenue, orderCount: 1 },
+          $set: { lastOrderDate: new Date() },
+        });
+      } else if (prevStatus === "completed" && targetStatus !== "completed") {
+        const cust = await Customer.findById(customRequest.customer);
+        if (cust) {
+          await Customer.findByIdAndUpdate(customRequest.customer, {
+            $set: {
+              ltv: Math.max(0, (cust.ltv || 0) - finalRevenue),
+              orderCount: Math.max(0, (cust.orderCount || 0) - 1),
+            },
+          });
+        }
+      }
     }
   }
 

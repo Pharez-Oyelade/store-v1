@@ -6,6 +6,7 @@ import Announcement from "../models/announcementModel.js";
 import AuditLog from "../models/auditLogModel.js";
 import Subscription, { PLAN_LIMITS } from "../models/subscriptionModel.js";
 import { invalidateVendorSyncCache } from "../services/subscription.service.js";
+import { escapeHtml } from "../utils/html.js";
 import { sendEmail } from "../services/email.service.js";
 import {
   getPlatformKPIs,
@@ -413,14 +414,17 @@ export const sendDirectVendorEmail = asyncHandler(async (req, res) => {
   if (!vendor) return sendError(res, "Vendor not found", 404);
   if (!vendor.email) return sendError(res, "Vendor does not have a registered email address", 400);
 
+  const safeBiz = escapeHtml(vendor.businessName);
+  const safeMsg = escapeHtml(message).replace(/\n/g, "<br/>");
+
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
       <div style="border-bottom: 2px solid #0D6B31; padding-bottom: 16px; margin-bottom: 20px;">
         <h2 style="color: #0D6B31; margin: 0; font-size: 20px;">Vendra Admin Team</h2>
       </div>
-      <p style="font-size: 15px; color: #111827;">Hello <strong>${vendor.businessName}</strong>,</p>
+      <p style="font-size: 15px; color: #111827;">Hello <strong>${safeBiz}</strong>,</p>
       <div style="font-size: 14px; color: #374151; line-height: 1.6; margin: 16px 0;">
-        ${message.replace(/\n/g, "<br/>")}
+        ${safeMsg}
       </div>
       <p style="color: #9ca3af; font-size: 12px; margin-top: 24px; border-top: 1px solid #f3f4f6; padding-top: 16px;">
         This email was sent by the Vendra Platform Administrators.
@@ -434,6 +438,10 @@ export const sendDirectVendorEmail = asyncHandler(async (req, res) => {
     html,
     text: message,
   });
+
+  if (!result?.success) {
+    return sendError(res, "Failed to dispatch email to vendor", 502);
+  }
 
   await AuditLog.log({
     adminId: req.vendor._id,
@@ -464,14 +472,17 @@ export const sendSegmentVendorEmail = asyncHandler(async (req, res) => {
 
   if (segment === "active") {
     filter.isActive = true;
-    filter.lastLogin = { $gte: thirtyDaysAgo };
+    filter.$expr = {
+      $gte: [{ $ifNull: ["$lastActiveAt", "$lastLogin"] }, thirtyDaysAgo],
+    };
   } else if (segment === "inactive") {
     filter.isActive = true;
-    filter.$or = [
-      { lastLogin: { $exists: false } },
-      { lastLogin: null },
-      { lastLogin: { $lt: thirtyDaysAgo } },
-    ];
+    filter.$expr = {
+      $or: [
+        { $eq: [{ $ifNull: ["$lastActiveAt", "$lastLogin"] }, null] },
+        { $lt: [{ $ifNull: ["$lastActiveAt", "$lastLogin"] }, thirtyDaysAgo] },
+      ],
+    };
   } else if (segment === "suspended") {
     filter.isActive = false;
   }
@@ -485,25 +496,27 @@ export const sendSegmentVendorEmail = asyncHandler(async (req, res) => {
     return sendSuccess(res, { recipientCount: 0 }, "No vendors match the specified criteria.");
   }
 
+  const safeMsg = escapeHtml(message).replace(/\n/g, "<br/>");
   let sentCount = 0;
   for (const v of vendors) {
     if (v.email) {
+      const safeBiz = escapeHtml(v.businessName);
       const html = `
         <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
           <div style="border-bottom: 2px solid #0D6B31; padding-bottom: 16px; margin-bottom: 20px;">
             <h2 style="color: #0D6B31; margin: 0; font-size: 20px;">Vendra Announcement</h2>
           </div>
-          <p style="font-size: 15px; color: #111827;">Hello <strong>${v.businessName}</strong>,</p>
+          <p style="font-size: 15px; color: #111827;">Hello <strong>${safeBiz}</strong>,</p>
           <div style="font-size: 14px; color: #374151; line-height: 1.6; margin: 16px 0;">
-            ${message.replace(/\n/g, "<br/>")}
+            ${safeMsg}
           </div>
           <p style="color: #9ca3af; font-size: 12px; margin-top: 24px; border-top: 1px solid #f3f4f6; padding-top: 16px;">
             Sent to your registered store address on Vendra.
           </p>
         </div>
       `;
-      await sendEmail({ to: v.email, subject, html, text: message });
-      sentCount++;
+      const emailRes = await sendEmail({ to: v.email, subject, html, text: message });
+      if (emailRes?.success) sentCount++;
     }
   }
 

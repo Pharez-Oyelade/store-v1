@@ -89,19 +89,22 @@ export default function SuppliersPage() {
           title="Suppliers"
           description="Manage the material vendors, makers, packaging partners and tool suppliers behind production."
           action={
-            <a href="#new_supplier">
-              <Button
-                type="button"
-                leftIcon={<Plus className="size-4" />}
-                onClick={() => setSelected(null)}
-                className="w-full"
-                disabled={isAtStitchLimit}
-              >
-                {isAtStitchLimit
-                  ? "Supplier Limit Reached (3/3)"
-                  : "New supplier"}
-              </Button>
-            </a>
+            <Button
+              type="button"
+              leftIcon={<Plus className="size-4" />}
+              onClick={() => {
+                setSelected(null);
+                document
+                  .getElementById("new_supplier")
+                  ?.scrollIntoView({ behavior: "smooth" });
+              }}
+              className="w-full"
+              disabled={isAtStitchLimit}
+            >
+              {isAtStitchLimit
+                ? "Supplier Limit Reached (3/3)"
+                : "New supplier"}
+            </Button>
           }
         />
 
@@ -143,7 +146,10 @@ export default function SuppliersPage() {
               <Input
                 placeholder="Search suppliers or materials"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(1);
+                }}
                 leftElement={<Search className="size-4" />}
               />
             </div>
@@ -252,6 +258,7 @@ export default function SuppliersPage() {
           <div id="new_supplier">
             <SupplierForm
               supplier={selected}
+              isLimitReached={isAtStitchLimit}
               onSaved={() => setSelected(null)}
             />
           </div>
@@ -263,14 +270,35 @@ export default function SuppliersPage() {
 
 function SupplierForm({
   supplier,
+  isLimitReached = false,
   onSaved,
 }: {
   supplier: Supplier | null;
+  isLimitReached?: boolean;
   onSaved: () => void;
 }) {
   const createSupplier = useCreateSupplier();
   const updateSupplier = useUpdateSupplier(supplier?._id ?? "");
   const { materials: suggestedMaterials, addMaterial } = useSupplierOptions();
+  const isCreationBlocked = !supplier && isLimitReached;
+
+  const resetEmptyForm = () =>
+    setForm({
+      name: "",
+      category: SupplierCategory.Fabric,
+      contactName: "",
+      phone: "",
+      email: "",
+      instagram: "",
+      whatsapp: "",
+      location: "",
+      materials: [],
+      notes: "",
+      status: SupplierStatus.Active,
+      lastPurchaseAmount: "",
+      outstandingBalance: "",
+      lastPurchaseDate: "",
+    });
 
   const [form, setForm] = useState<{
     name: string;
@@ -389,6 +417,7 @@ function SupplierForm({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isCreationBlocked) return;
     const payload = {
       ...form,
       lastPurchaseAmount: Number(form.lastPurchaseAmount) || 0,
@@ -400,6 +429,7 @@ function SupplierForm({
         supplier?._id || generateLocalId("temp_supplier"),
         payload,
       );
+      resetEmptyForm();
       onSaved();
       return;
     }
@@ -407,6 +437,7 @@ function SupplierForm({
     try {
       if (supplier) await updateSupplier.mutateAsync(payload);
       else await createSupplier.mutateAsync(payload);
+      resetEmptyForm();
       onSaved();
     } catch {
       if (!navigator.onLine) {
@@ -414,6 +445,7 @@ function SupplierForm({
           supplier?._id || generateLocalId("temp_supplier"),
           payload,
         );
+        resetEmptyForm();
         onSaved();
       }
     }
@@ -567,15 +599,18 @@ function SupplierForm({
       </div>
       <Button
         type="submit"
+        disabled={isCreationBlocked}
         isLoading={createSupplier.isPending || updateSupplier.isPending}
         leftIcon={!isOnline ? <WifiOff className="size-4" /> : undefined}
         className="w-full"
       >
-        {!isOnline
-          ? "Save Offline (Syncs Later)"
-          : supplier
-            ? "Save supplier"
-            : "Create supplier"}
+        {isCreationBlocked
+          ? "Supplier Limit Reached (3/3)"
+          : !isOnline
+            ? "Save Offline (Syncs Later)"
+            : supplier
+              ? "Save supplier"
+              : "Create supplier"}
       </Button>
     </form>
   );

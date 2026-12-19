@@ -1,7 +1,29 @@
 import Supplier from "../models/supplierModel.js";
+import CustomRequest from "../models/customRequestModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import { escapeRegex } from "../utils/escapeRegex.js";
+import { parsePagination, buildPaginationMeta } from "../utils/pagination.js";
+
+const ALLOWED_SUPPLIER_SORTS = ["updatedAt", "createdAt", "name", "outstandingBalance", "totalPurchaseAmount"];
+
+async function verifyPurchaseRelations(vendorId, purchases) {
+  if (!Array.isArray(purchases) || purchases.length === 0) return null;
+  const reqIds = [
+    ...new Set(
+      purchases.map((p) => p?.customRequest).filter(Boolean).map(String)
+    ),
+  ];
+  if (reqIds.length === 0) return null;
+  const ownedCount = await CustomRequest.countDocuments({
+    _id: { $in: reqIds },
+    vendor: vendorId,
+  });
+  if (ownedCount !== reqIds.length) {
+    return "One or more linked bespoke requests do not belong to your workspace";
+  }
+  return null;
+}
 
 function normalizeList(value) {
   if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
@@ -37,14 +59,19 @@ function pickSupplierFields(body) {
 
 export const getSuppliers = asyncHandler(async (req, res) => {
   const {
-    page = 1,
-    limit = 20,
     status,
     category,
     search,
-    sort = "updatedAt",
     order = "desc",
   } = req.query;
+
+  const { page, limit, skip, sort } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 100,
+    allowedSorts: ALLOWED_SUPPLIER_SORTS,
+    defaultSort: "updatedAt",
+  });
 
   const filter = { vendor: req.vendor._id };
   if (status) filter.status = status;
@@ -58,30 +85,20 @@ export const getSuppliers = asyncHandler(async (req, res) => {
     ];
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
   const sortDir = order === "asc" ? 1 : -1;
 
   const [suppliers, total] = await Promise.all([
     Supplier.find(filter)
       .sort({ [sort]: sortDir })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limit)
       .lean(),
     Supplier.countDocuments(filter),
   ]);
 
-  const totalPages = Math.ceil(total / Number(limit));
-
   return sendSuccess(res, {
     suppliers,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages,
-      hasNextPage: Number(page) < totalPages,
-      hasPrevPage: Number(page) > 1,
-    },
+    pagination: buildPaginationMeta(total, page, limit),
   });
 });
 
@@ -96,6 +113,9 @@ export const getSupplier = asyncHandler(async (req, res) => {
 });
 
 export const createSupplier = asyncHandler(async (req, res) => {
+  const relErr = await verifyPurchaseRelations(req.vendor._id, req.body.purchases);
+  if (relErr) return sendError(res, relErr, 400);
+
   const supplier = await Supplier.create({
     vendor: req.vendor._id,
     ...pickSupplierFields(req.body),
@@ -112,6 +132,9 @@ export const updateSupplier = asyncHandler(async (req, res) => {
   });
 
   if (!supplier) return sendError(res, "Supplier not found", 404);
+
+  const relErr = await verifyPurchaseRelations(req.vendor._id, req.body.purchases);
+  if (relErr) return sendError(res, relErr, 400);
 
   const fields = pickSupplierFields(req.body);
   Object.entries(fields).forEach(([key, value]) => {

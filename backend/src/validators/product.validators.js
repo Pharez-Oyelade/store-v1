@@ -110,10 +110,21 @@ export const updateProductValidators = [
     .isArray({ min: 1 })
     .withMessage("At least one variant is required"),
 
+  body("variants.*.label")
+    .optional()
+    .trim()
+    .notEmpty()
+    .withMessage("Variant label cannot be empty"),
+
   body("variants.*.price")
     .optional()
     .isFloat({ min: 0 })
     .withMessage("Variant price must be a non-negative number"),
+
+  body("variants.*.quantity")
+    .optional()
+    .isInt({ min: 0 })
+    .withMessage("Variant quantity must be a non-negative integer"),
 
   body("status")
     .optional()

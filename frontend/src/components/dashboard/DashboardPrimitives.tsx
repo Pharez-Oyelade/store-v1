@@ -70,7 +70,7 @@ export function StatCard({
 }
 
 export function StatusBadge({ value }: { value: string }) {
-  const normalized = value.replace("_", " ");
+  const normalized = value.replaceAll("_", " ");
   const tone =
     value === "completed" || value === "active" || value === "preferred"
       ? "bg-brand-50 text-brand-700 ring-brand-200"

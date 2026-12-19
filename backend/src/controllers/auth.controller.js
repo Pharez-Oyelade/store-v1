@@ -12,31 +12,39 @@ import {
 } from "../services/email.service.js";
 import { createNotification } from "../services/notification.service.js";
 import { syncVendorSubscription } from "../services/subscription.service.js";
+import { getPrimaryFrontendUrl } from "../utils/html.js";
 
 const COOKIE_NAME = "access_token";
 
-// jwt token for store owner
+const cookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+});
+
+// JWT token for primary store owner / platform admin
 const signTokenAndSetCookie = (res, vendor) => {
-  const tokenRole = vendor.role === "admin" ? "admin" : (vendor.role || "owner");
+  const tokenRole = vendor.role === "admin" ? "admin" : "owner";
   const token = jwt.sign(
-    { id: vendor._id, role: tokenRole, isTeamMember: false },
+    {
+      id: vendor._id,
+      role: tokenRole,
+      isTeamMember: false,
+      tv: vendor.tokenVersion ?? 0,
+    },
     process.env.JWT_SECRET,
     {
+      algorithm: "HS256",
       expiresIn: process.env.JWT_EXPIRES_IN || "7d",
-    },
+    }
   );
 
-  res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days in ms
-  });
-
+  res.cookie(COOKIE_NAME, token, cookieOptions());
   return token;
 };
 
-// jwt token for team members
+// JWT token for team members
 const signTeamMemberTokenAndSetCookie = (res, member, vendor) => {
   const token = jwt.sign(
     {
@@ -44,26 +52,24 @@ const signTeamMemberTokenAndSetCookie = (res, member, vendor) => {
       vendorId: vendor._id,
       role: member.role,
       isTeamMember: true,
+      tv: member.tokenVersion ?? 0,
     },
     process.env.JWT_SECRET,
     {
+      algorithm: "HS256",
       expiresIn: process.env.JWT_EXPIRES_IN || "7d",
     }
   );
 
-  res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
-
+  res.cookie(COOKIE_NAME, token, cookieOptions());
   return token;
 };
 
-// AuthUser response
+// AuthUser response (never escalates team members on an admin vendor to admin)
 const buildAuthUserResponse = (vendor, user = null) => {
-  const isPlatformAdmin = vendor.role === "admin";
+  const isTeam = Boolean(user?.isTeamMember);
+  const isPlatformAdmin = !isTeam && vendor.role === "admin";
+
   const currentUser = user || {
     _id: vendor._id,
     name: vendor.businessName,
@@ -73,9 +79,11 @@ const buildAuthUserResponse = (vendor, user = null) => {
     isTeamMember: false,
   };
 
-  const resolvedRole = isPlatformAdmin
+  const resolvedRole = isTeam
+    ? currentUser.role
+    : isPlatformAdmin
     ? "admin"
-    : (currentUser.role || vendor.role || "owner");
+    : "owner";
 
   return {
     _id: vendor._id,
@@ -97,8 +105,6 @@ const buildAuthUserResponse = (vendor, user = null) => {
   };
 };
 
-
-
 /* Register -------------------------------- */
 export const register = asyncHandler(async (req, res) => {
   const { businessName, handle, phone, email, password, location, businessType } = req.body;
@@ -107,20 +113,15 @@ export const register = asyncHandler(async (req, res) => {
   const altPhone = cleanPhone.startsWith("+234")
     ? `0${cleanPhone.slice(4)}`
     : cleanPhone.startsWith("0")
-      ? `+234${cleanPhone.slice(1)}`
-      : cleanPhone;
+    ? `+234${cleanPhone.slice(1)}`
+    : cleanPhone;
 
-  // check if vendor exists
   const existingByPhone = await Vendor.findOne({
     $or: [{ phone: cleanPhone }, { phone: altPhone }],
   });
 
   if (existingByPhone) {
-    return sendError(
-      res,
-      "A store is already registered with this phone number.",
-      409,
-    );
+    return sendError(res, "A store is already registered with this phone number.", 409);
   }
 
   if (email) {
@@ -128,11 +129,7 @@ export const register = asyncHandler(async (req, res) => {
       email: email.toLowerCase(),
     });
     if (existingByEmail) {
-      return sendError(
-        res,
-        "A store is already registered with this email.",
-        409,
-      );
+      return sendError(res, "A store is already registered with this email.", 409);
     }
   }
 
@@ -140,15 +137,11 @@ export const register = asyncHandler(async (req, res) => {
     handle: handle.toLowerCase(),
   });
   if (existingByHandle) {
-    return sendError(
-      res,
-      `The handle "@${handle}" is already taken. Try another.`,
-      409,
-    );
+    return sendError(res, `The handle "@${handle}" is already taken. Try another.`, 409);
   }
 
   const trialStart = new Date();
-  const trialEnd = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000); // 14-day trial
+  const trialEnd = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
 
   const vendor = await Vendor.create({
     businessName: businessName.trim(),
@@ -170,17 +163,23 @@ export const register = asyncHandler(async (req, res) => {
     subscriptionStatus: "active",
   });
 
-  await Subscription.create({
-    vendor: vendor._id,
-    plan: "stitch",
-    status: "active",
-    isTrial: true,
-    trialStartDate: trialStart,
-    trialEndDate: trialEnd,
-    currentPeriodStart: trialStart,
-    currentPeriodEnd: trialEnd,
-    expiryNoticeSent: false,
-  });
+  try {
+    await Subscription.create({
+      vendor: vendor._id,
+      plan: "stitch",
+      status: "active",
+      isTrial: true,
+      trialStartDate: trialStart,
+      trialEndDate: trialEnd,
+      currentPeriodStart: trialStart,
+      currentPeriodEnd: trialEnd,
+      expiryNoticeSent: false,
+    });
+  } catch (subErr) {
+    // Compensating rollback so registration never creates permanent untracked Stitch accounts
+    await Vendor.findByIdAndDelete(vendor._id).catch(() => {});
+    throw subErr;
+  }
 
   await createNotification(vendor._id, {
     title: "14-Day Stitch Free Trial Activated",
@@ -188,13 +187,13 @@ export const register = asyncHandler(async (req, res) => {
       "Welcome to Vendra! Your 14-day free trial on The Stitch Plan is active. Enjoy up to 50 products, bespoke demands, and debt tracking.",
     type: "subscription",
     actionUrl: "/dashboard",
-  });
+  }).catch(() => {});
 
   if (vendor.email) {
-    await sendWelcomeTrialEmail(vendor.email, {
+    sendWelcomeTrialEmail(vendor.email, {
       businessName: vendor.businessName,
       trialDays: 14,
-    });
+    }).catch((err) => console.error("[Welcome Email Error]", err.message));
   }
 
   signTokenAndSetCookie(res, vendor);
@@ -203,7 +202,7 @@ export const register = asyncHandler(async (req, res) => {
     res,
     buildAuthUserResponse(vendor),
     "Account created successfully",
-    201,
+    201
   );
 });
 
@@ -215,64 +214,62 @@ export const login = asyncHandler(async (req, res) => {
     return sendError(res, "Please provide email/phone and password.", 400);
   }
 
-  // accepting either email or phone as credential
   const isEmail = validator.isEmail(credential);
   const cleanCred = credential.trim();
   const altPhoneCred = cleanCred.startsWith("+234")
     ? `0${cleanCred.slice(4)}`
     : cleanCred.startsWith("0")
-      ? `+234${cleanCred.slice(1)}`
-      : cleanCred;
+    ? `+234${cleanCred.slice(1)}`
+    : cleanCred;
 
   const query = isEmail
     ? { email: cleanCred.toLowerCase() }
     : { $or: [{ phone: cleanCred }, { phone: altPhoneCred }] };
 
-  // 1. Check if a primary Store Owner (Vendor) matches
+  // 1. Check primary Store Owner (verify password BEFORE exposing deactivated status)
   const vendor = await Vendor.findOne(query).select("+password");
 
   if (vendor) {
-    if (!vendor.isActive) {
-      return sendError(
-        res,
-        "Your account has been deactivated. Please contact support.",
-        403,
-      );
-    }
-
     const isPasswordCorrect = await vendor.comparePassword(password);
 
-    if (!isPasswordCorrect) {
-      return sendError(
+    if (isPasswordCorrect) {
+      if (!vendor.isActive) {
+        return sendError(
+          res,
+          "Your account has been deactivated. Please contact support.",
+          403
+        );
+      }
+
+      const synced = await syncVendorSubscription(vendor._id);
+      if (synced) {
+        vendor.subscriptionPlan = synced.plan;
+        vendor.subscriptionStatus = synced.status;
+      }
+      vendor.lastLogin = new Date();
+      vendor.lastActiveAt = new Date();
+      await vendor.save();
+      const updatedVendor = (await Vendor.findById(vendor._id)) || vendor;
+
+      signTokenAndSetCookie(res, updatedVendor);
+
+      return sendSuccess(
         res,
-        "Invalid credentials. Please check your details.",
-        401,
+        buildAuthUserResponse(updatedVendor),
+        `Welcome back, ${updatedVendor.businessName}`
       );
     }
-
-    // Real-time subscription sync on login
-    await syncVendorSubscription(vendor._id);
-    vendor.lastLogin = new Date();
-    vendor.lastActiveAt = new Date();
-    await vendor.save();
-    const updatedVendor = await Vendor.findById(vendor._id);
-
-    signTokenAndSetCookie(res, updatedVendor || vendor);
-
-    return sendSuccess(
-      res,
-      buildAuthUserResponse(updatedVendor || vendor),
-      `Welcome back, ${vendor.businessName}`,
-    );
   }
 
-
-  // 2. Check if an invited Team Member matches
-  const teamMember = await TeamMember.findOne(query)
+  // 2. Check all matching Team Members (prevents cross-tenant login hijacking if email/phone overlaps)
+  const teamMembers = await TeamMember.find(query)
     .select("+password")
     .populate("vendor");
 
-  if (teamMember) {
+  for (const teamMember of teamMembers) {
+    const isPasswordCorrect = await teamMember.comparePassword(password);
+    if (!isPasswordCorrect) continue;
+
     if (!teamMember.isActive) {
       return sendError(
         res,
@@ -289,23 +286,17 @@ export const login = asyncHandler(async (req, res) => {
       );
     }
 
-    const isPasswordCorrect = await teamMember.comparePassword(password);
-
-    if (!isPasswordCorrect) {
-      return sendError(
-        res,
-        "Invalid credentials. Please check your details.",
-        401
-      );
+    const synced = await syncVendorSubscription(teamMember.vendor._id);
+    const freshVendor = (await Vendor.findById(teamMember.vendor._id)) || teamMember.vendor;
+    if (synced) {
+      freshVendor.subscriptionPlan = synced.plan;
+      freshVendor.subscriptionStatus = synced.status;
     }
-
-    await syncVendorSubscription(teamMember.vendor._id);
-    const freshVendor = await Vendor.findById(teamMember.vendor._id);
 
     teamMember.lastLogin = new Date();
     await teamMember.save();
 
-    signTeamMemberTokenAndSetCookie(res, teamMember, freshVendor || teamMember.vendor);
+    signTeamMemberTokenAndSetCookie(res, teamMember, freshVendor);
 
     const userProfile = {
       _id: teamMember._id,
@@ -318,44 +309,58 @@ export const login = asyncHandler(async (req, res) => {
 
     return sendSuccess(
       res,
-      buildAuthUserResponse(freshVendor || teamMember.vendor, userProfile),
+      buildAuthUserResponse(freshVendor, userProfile),
       `Welcome back, ${teamMember.name}`
     );
   }
 
-  return sendError(
-    res,
-    "Invalid credentials. Please check your details.",
-    401,
-  );
+  return sendError(res, "Invalid credentials. Please check your details.", 401);
 });
 
 /* -------------- Logout ---------------- */
 export const logout = asyncHandler(async (req, res) => {
+  // Revoke current JWT server-side by bumping tokenVersion
+  const token = req.cookies?.[COOKIE_NAME];
+  if (token && process.env.JWT_SECRET) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+        algorithms: ["HS256"],
+      });
+      if (decoded.isTeamMember && decoded.userId) {
+        await TeamMember.updateOne(
+          { _id: decoded.userId },
+          { $inc: { tokenVersion: 1 } }
+        ).catch(() => {});
+      } else if (decoded.id) {
+        await Vendor.updateOne(
+          { _id: decoded.id },
+          { $inc: { tokenVersion: 1 } }
+        ).catch(() => {});
+      }
+    } catch {
+      // Token already invalid/expired; proceed to clear cookie
+    }
+  }
+
   res.cookie(COOKIE_NAME, "", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    maxAge: 0, // Expire immediately
+    ...cookieOptions(),
+    maxAge: 0,
   });
 
-  return sendSuccess(res, null, "signed out successfully");
+  return sendSuccess(res, null, "Signed out successfully");
 });
 
 /* -------------- Get Me (current vendor / user) ---------------- */
 export const getMe = asyncHandler(async (req, res) => {
-  // Sync real-time subscription lifecycle (expiry/downgrade check)
   await syncVendorSubscription(req.vendor._id);
-  const freshVendor = await Vendor.findById(req.vendor._id);
+  const freshVendor = (await Vendor.findById(req.vendor._id)) || req.vendor;
 
   return sendSuccess(
     res,
-    buildAuthUserResponse(freshVendor || req.vendor, req.user),
-    "Authenticated",
+    buildAuthUserResponse(freshVendor, req.user),
+    "Authenticated"
   );
 });
-
-
 
 /* -------------- Forgot Password ---------------- */
 export const forgotPassword = asyncHandler(async (req, res) => {
@@ -370,61 +375,50 @@ export const forgotPassword = asyncHandler(async (req, res) => {
   const altPhoneCred = cleanCred.startsWith("+234")
     ? `0${cleanCred.slice(4)}`
     : cleanCred.startsWith("0")
-      ? `+234${cleanCred.slice(1)}`
-      : cleanCred;
+    ? `+234${cleanCred.slice(1)}`
+    : cleanCred;
 
   const query = isEmail
     ? { email: cleanCred.toLowerCase() }
     : { $or: [{ phone: cleanCred }, { phone: altPhoneCred }] };
 
-  const vendor = await Vendor.findOne(query);
-
-  /*
-   * Always return 200 even if vendor not found.
-   * This prevents user enumeration attacks.
-   */
-  if (!vendor) {
-    return sendSuccess(
-      res,
-      null,
-      "If an account with that credential exists, a reset link has been sent.",
-    );
+  let account = await Vendor.findOne(query);
+  if (!account) {
+    account = await TeamMember.findOne(query);
   }
 
-  // Generate a random reset token (32 bytes → 64-char hex string)
-  const resetToken = crypto.randomBytes(32).toString("hex");
+  if (account) {
+    const resetToken = crypto.randomBytes(32).toString("hex");
+    const hashedToken = crypto
+      .createHash("sha256")
+      .update(resetToken)
+      .digest("hex");
 
-  // Hash the token before storing (we store the hash, send the raw token)
-  const hashedToken = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
+    account.passwordResetToken = hashedToken;
+    account.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000); // 60 minutes
+    await account.save({ validateBeforeSave: false });
 
-  // Store the hash + expiry on the vendor document
-  vendor.passwordResetToken = hashedToken;
-  vendor.passwordResetExpires = Date.now() + 24 * 60 * 60 * 1000; // 24 hours
-  await vendor.save({ validateBeforeSave: false });
+    const resetUrl = `${getPrimaryFrontendUrl()}/reset-password/${resetToken}`;
 
-  const resetUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/reset-password/${resetToken}`;
+    if (account.email) {
+      // Non-blocking dispatch eliminates timing side-channel
+      sendPasswordResetEmail(account.email, resetUrl).catch((err) => {
+        console.error("[Password Reset Email Error]", err.message);
+      });
+    }
 
-  if (vendor.email) {
-    await sendPasswordResetEmail(vendor.email, resetUrl);
-  }
-
-  // In development, also log the reset URL to the server console for rapid testing
-  if (process.env.NODE_ENV !== "production") {
-    console.log(`\n🔑 [DEV ONLY] Password Reset Token: ${resetToken}`);
-    console.log(`🔗 [DEV ONLY] Reset URL: ${resetUrl}\n`);
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`\n🔑 [DEV ONLY] Password Reset Token: ${resetToken}`);
+      console.log(`🔗 [DEV ONLY] Reset URL: ${resetUrl}\n`);
+    }
   }
 
   return sendSuccess(
     res,
     null,
-    "If an account with that credential exists, a password reset link has been sent.",
+    "If an account with that credential exists, a password reset link has been sent."
   );
 });
-
-
 
 /* -------------- Reset Password ---------------- */
 export const resetPassword = asyncHandler(async (req, res) => {
@@ -443,11 +437,10 @@ export const resetPassword = asyncHandler(async (req, res) => {
     return sendError(
       res,
       "Password must contain at least one letter and one number",
-      400,
+      400
     );
   }
 
-  // Hash the incoming token to compare against stored hash
   const hashedToken = crypto
     .createHash("sha256")
     .update(token)
@@ -455,25 +448,54 @@ export const resetPassword = asyncHandler(async (req, res) => {
 
   const vendor = await Vendor.findOne({
     passwordResetToken: hashedToken,
-    passwordResetExpires: { $gt: Date.now() }, // Must not be expired
+    passwordResetExpires: { $gt: Date.now() },
   });
 
-  if (!vendor) {
-    return sendError(res, "Invalid or expired reset token", 400);
+  if (vendor) {
+    vendor.password = password;
+    vendor.passwordResetToken = undefined;
+    vendor.passwordResetExpires = undefined;
+    vendor.tokenVersion = (vendor.tokenVersion ?? 0) + 1;
+    await vendor.save();
+
+    signTokenAndSetCookie(res, vendor);
+
+    return sendSuccess(
+      res,
+      buildAuthUserResponse(vendor),
+      "Password reset successfully. You are now signed in."
+    );
   }
 
-  // Update password and clear reset token fields
-  vendor.password = password;
-  vendor.passwordResetToken = undefined;
-  vendor.passwordResetExpires = undefined;
-  await vendor.save(); // Pre-save hook will hash the new password
+  const member = await TeamMember.findOne({
+    passwordResetToken: hashedToken,
+    passwordResetExpires: { $gt: Date.now() },
+  }).populate("vendor");
 
-  // Sign in the vendor immediately after reset
-  signTokenAndSetCookie(res, vendor);
+  if (member && member.vendor) {
+    member.password = password;
+    member.passwordResetToken = undefined;
+    member.passwordResetExpires = undefined;
+    member.tokenVersion = (member.tokenVersion ?? 0) + 1;
+    await member.save();
 
-  return sendSuccess(
-    res,
-    buildAuthUserResponse(vendor),
-    "Password reset successfully. You are now signed in.",
-  );
+    signTeamMemberTokenAndSetCookie(res, member, member.vendor);
+
+    const userProfile = {
+      _id: member._id,
+      name: member.name,
+      email: member.email,
+      phone: member.phone,
+      role: member.role,
+      isTeamMember: true,
+    };
+
+    return sendSuccess(
+      res,
+      buildAuthUserResponse(member.vendor, userProfile),
+      "Password reset successfully. You are now signed in."
+    );
+  }
+
+  return sendError(res, "Invalid or expired reset token", 400);
 });

@@ -109,12 +109,12 @@ export default function ContactPage() {
                       Call / WhatsApp Support
                     </p>
                     <a
-                      href="https://wa.me/2348012345678"
+                      href="https://wa.me/2348137742724"
                       target="_blank"
                       rel="noreferrer"
                       className="font-medium hover:text-brand-300 transition-colors"
                     >
-                      +234 8137742724
+                      +234 813 774 2724
                     </a>
                   </div>
                 </div>

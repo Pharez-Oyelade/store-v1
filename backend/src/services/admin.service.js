@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { escapeCsvCell } from "../utils/html.js";
 import Vendor from "../models/vendorModel.js";
 import Order from "../models/orderModel.js";
 import Product from "../models/productModel.js";
@@ -129,20 +130,18 @@ export async function getPlatformKPIs() {
       createdAt: { $gte: startOfLastMonth, $lte: endOfLastMonth },
     }),
 
-    /* Subscription MRR breakdown for active paying vendors */
-    Vendor.aggregate([
+    /* Subscription MRR breakdown for active PAYING (non-trial) subscriptions */
+    Subscription.aggregate([
       {
         $match: {
-          role: "vendor",
-          isActive: true,
-          $expr: {
-            $gte: [{ $ifNull: ["$lastActiveAt", "$lastLogin"] }, thirtyDaysAgo],
-          },
+          status: "active",
+          isTrial: { $ne: true },
+          plan: { $ne: "free" },
         },
       },
       {
         $group: {
-          _id: "$subscriptionPlan",
+          _id: "$plan",
           count: { $sum: 1 },
         },
       },
@@ -377,26 +376,31 @@ export async function getVendorById(vendorId) {
  * @param {number} months — how many months back to query
  */
 export async function getPlatformRevenueSeries(period = "monthly", months = 6) {
+  const safeMonths = Math.min(36, Math.max(1, Number.parseInt(String(months), 10) || 6));
   const since = new Date();
-  since.setMonth(since.getMonth() - months);
+  since.setMonth(since.getMonth() - safeMonths);
 
   let groupId;
+  let sortSpec;
   if (period === "daily") {
     groupId = {
       year: { $year: "$createdAt" },
       month: { $month: "$createdAt" },
       day: { $dayOfMonth: "$createdAt" },
     };
+    sortSpec = { "_id.year": 1, "_id.month": 1, "_id.day": 1 };
   } else if (period === "weekly") {
     groupId = {
       year: { $year: "$createdAt" },
       week: { $week: "$createdAt" },
     };
+    sortSpec = { "_id.year": 1, "_id.week": 1 };
   } else {
     groupId = {
       year: { $year: "$createdAt" },
       month: { $month: "$createdAt" },
     };
+    sortSpec = { "_id.year": 1, "_id.month": 1 };
   }
 
   const series = await Order.aggregate([
@@ -408,7 +412,7 @@ export async function getPlatformRevenueSeries(period = "monthly", months = 6) {
         orderCount: { $sum: 1 },
       },
     },
-    { $sort: { "_id.year": 1, "_id.month": 1, "_id.day": 1 } },
+    { $sort: sortSpec },
   ]);
 
   return series;
@@ -418,6 +422,7 @@ export async function getPlatformRevenueSeries(period = "monthly", months = 6) {
  * Top performing vendors by GMV, order count, or product count.
  */
 export async function getTopPerformers(metric = "revenue", limit = 10) {
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(String(limit), 10) || 10));
   const sortField = metric === "orders" ? "orderCount" : "revenue";
 
   const results = await Order.aggregate([
@@ -430,7 +435,7 @@ export async function getTopPerformers(metric = "revenue", limit = 10) {
       },
     },
     { $sort: { [sortField]: -1 } },
-    { $limit: limit },
+    { $limit: safeLimit },
     {
       $lookup: {
         from: "vendors",
@@ -602,7 +607,7 @@ export async function streamCsvExport(type, res) {
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 
-  const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+  const escapeCsv = (val) => escapeCsvCell(val);
 
   if (type === "vendors") {
     res.write("Business Name,Handle,Phone,Email,Active,Plan,Sub Status,State,City,Joined\n");

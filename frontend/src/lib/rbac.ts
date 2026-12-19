@@ -74,16 +74,21 @@ export function isPathAllowedForRole(
   pathname: string,
   role?: string | null
 ): boolean {
-  if (!role) return false;
+  if (!role || !pathname) return false;
   const normalizedRole = role.toLowerCase().trim();
 
-  // Primary store owners and platform super admins always have full access
+  // Only primary platform admins can access /admin routes
+  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+    return normalizedRole === "admin";
+  }
+
+  // Primary store owners and platform super admins have full dashboard access
   if (
     normalizedRole === "owner" ||
     normalizedRole === "admin" ||
     normalizedRole === "vendor"
   ) {
-    return true;
+    return pathname === "/dashboard" || pathname.startsWith("/dashboard/");
   }
 
   // Exact Overview path is available only to owner, admin, and store manager
@@ -96,11 +101,42 @@ export function isPathAllowedForRole(
     return false;
   }
 
-  // Check if pathname matches an allowed section exactly or as a subroute (e.g. /dashboard/orders/new)
   return allowedSections.some((section) => {
     if (section === "/dashboard") return false;
     return pathname === section || pathname.startsWith(section + "/");
   });
+}
+
+/**
+ * Prevents Open Redirect vulnerabilities via ?from= query parameters.
+ * Guarantees the return URL is a safe, same-origin relative path permitted for the user's role.
+ */
+export function sanitizeReturnUrl(
+  rawFrom: string | null | undefined,
+  role?: string | null
+): string | null {
+  if (!rawFrom || typeof rawFrom !== "string") return null;
+  const trimmed = rawFrom.trim();
+
+  // Reject protocol-relative (//evil.com), backslashes (/\evil.com), or external schemes (https://, javascript:)
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\") ||
+    trimmed.includes("\r") ||
+    trimmed.includes("\n")
+  ) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed, "https://tryvendra.local");
+    if (parsed.origin !== "https://tryvendra.local") return null;
+    if (!isPathAllowedForRole(parsed.pathname, role)) return null;
+    return parsed.pathname + parsed.search + parsed.hash;
+  } catch {
+    return null;
+  }
 }
 
 /**

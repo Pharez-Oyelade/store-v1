@@ -234,7 +234,12 @@ const vendorSchema = new mongoose.Schema(
       isVerified: { type: Boolean, default: false },
     },
 
-    /* ── Password Reset ───────────────────────────────────── */
+    /* ── Token Revocation & Password Reset ─────────────────── */
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
+
     passwordResetToken: {
       type: String,
       select: false, // Never returned in queries
@@ -251,12 +256,17 @@ const vendorSchema = new mongoose.Schema(
 );
 
 /* ── Indexes ────────────────────────────────────────────────── */
-/*
- * Compound index for the "discovery" feature (Phase 3) —
- * finding vendors near a location.
- * Defined here for forward compatibility.
- */
 vendorSchema.index({ "location.state": 1, "location.city": 1 });
+vendorSchema.index(
+  { "storefrontSettings.customDomain": 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      "storefrontSettings.customDomain": { $type: "string", $gt: "" },
+    },
+  }
+);
+vendorSchema.index({ "socials.whatsapp": 1 });
 
 /* ── Pre-save Hook: Hash Password ───────────────────────────── */
 vendorSchema.pre("save", async function () {

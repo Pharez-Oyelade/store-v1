@@ -99,6 +99,12 @@ export default function MeasurementsEditor({
                 value={val}
                 placeholder='e.g. 38"'
                 onChange={(e) => handleUpdate(key, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
                 className="w-1/2 px-2 py-1 text-sm bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-brand-700"
               />
               <button
@@ -126,6 +132,12 @@ export default function MeasurementsEditor({
           placeholder="Custom field name (e.g. Wrist, Lap)"
           value={newKey}
           onChange={(e) => setNewKey(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handleAdd(newKey, newValue);
+            }
+          }}
           className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:border-brand-700"
         />
         <div className="flex gap-2 flex-wrap">
@@ -134,6 +146,12 @@ export default function MeasurementsEditor({
             placeholder='Value (e.g. 12")'
             value={newValue}
             onChange={(e) => setNewValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleAdd(newKey, newValue);
+              }
+            }}
             className="flex-1 sm:w-36 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:border-brand-700"
           />
           <button

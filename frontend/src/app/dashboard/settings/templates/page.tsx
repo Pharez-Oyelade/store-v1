@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Lock, Save } from "lucide-react";
 import { PageHeader } from "@/components/dashboard/DashboardPrimitives";
 import {
@@ -34,23 +34,41 @@ const TOKENS = [
 export default function SocialTemplatesPage() {
   const { data: profile, isLoading } = useVendorProfile();
   const updateProfile = useUpdateVendorProfile();
+  const hydratedRef = useRef(false);
 
   const [templates, setTemplates] = useState({
-    orderConfirmedTemplate:
-      profile?.socialMessaging?.orderConfirmedTemplate ||
-      DEFAULT_TEMPLATES.orderConfirmedTemplate,
-    orderDispatchedTemplate:
-      profile?.socialMessaging?.orderDispatchedTemplate ||
-      DEFAULT_TEMPLATES.orderDispatchedTemplate,
-    orderCompletedTemplate:
-      profile?.socialMessaging?.orderCompletedTemplate ||
-      DEFAULT_TEMPLATES.orderCompletedTemplate,
+    orderConfirmedTemplate: DEFAULT_TEMPLATES.orderConfirmedTemplate,
+    orderDispatchedTemplate: DEFAULT_TEMPLATES.orderDispatchedTemplate,
+    orderCompletedTemplate: DEFAULT_TEMPLATES.orderCompletedTemplate,
   });
 
+  useEffect(() => {
+    if (profile && !hydratedRef.current) {
+      hydratedRef.current = true;
+      setTemplates({
+        orderConfirmedTemplate:
+          profile.socialMessaging?.orderConfirmedTemplate ||
+          DEFAULT_TEMPLATES.orderConfirmedTemplate,
+        orderDispatchedTemplate:
+          profile.socialMessaging?.orderDispatchedTemplate ||
+          DEFAULT_TEMPLATES.orderDispatchedTemplate,
+        orderCompletedTemplate:
+          profile.socialMessaging?.orderCompletedTemplate ||
+          DEFAULT_TEMPLATES.orderCompletedTemplate,
+      });
+    }
+  }, [profile]);
+
+  const effectivePlan =
+    profile?.subscriptionPlan ||
+    (profile as { subscription?: { plan?: string } } | undefined)?.subscription
+      ?.plan ||
+    "free";
   const isPremium =
-    profile?.subscriptionPlan === "drape" ||
-    profile?.subscriptionPlan === "atelier" ||
-    profile?.subscriptionPlan === "maison";
+    profile?.role === "admin" ||
+    effectivePlan === "drape" ||
+    effectivePlan === "atelier" ||
+    effectivePlan === "maison";
 
   const handleSave = async () => {
     try {
@@ -102,8 +120,11 @@ export default function SocialTemplatesPage() {
               Custom social messaging templates are available on The Drape, The Atelier, and
               The Maison plans. Upgrade to unlock this feature.
             </p>
-            <Link href="/dashboard/settings?tab=billing">
-              <Button className="w-full">Upgrade Plan</Button>
+            <Link
+              href="/dashboard/settings?tab=billing"
+              className="inline-flex w-full items-center justify-center rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-700 transition-colors"
+            >
+              Upgrade Plan
             </Link>
           </div>
         </div>
@@ -112,8 +133,8 @@ export default function SocialTemplatesPage() {
       <div
         className={`space-y-8 ${!isPremium ? "opacity-50 pointer-events-none" : ""}`}
       >
-        <div className="bg-brand-purple/5 border border-brand-purple/20 p-4 rounded-xl mb-8">
-          <h4 className="font-semibold text-brand-purple mb-2">
+        <div className="bg-brand-50/70 border border-brand-200 p-4 rounded-xl mb-8">
+          <h4 className="font-semibold text-brand-700 mb-2">
             Available Variables
           </h4>
           <div className="flex flex-wrap gap-2">

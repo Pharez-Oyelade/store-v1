@@ -9,7 +9,8 @@ export const validateVendorStatusToggle = [
     .withMessage("isActive must be a boolean (true or false)"),
 
   body("reason")
-    .if(body("isActive").equals(false))
+    .if(body("isActive").custom((val) => val === false || val === "false"))
+    .trim()
     .notEmpty()
     .withMessage("A reason is required when suspending a vendor")
     .isLength({ max: 500 })

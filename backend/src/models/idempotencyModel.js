@@ -5,27 +5,38 @@ const idempotencySchema = new mongoose.Schema(
     key: {
       type: String,
       required: true,
-      unique: true,
-      index: true,
+      trim: true,
     },
     vendor: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Vendor",
       required: true,
-      index: true,
+    },
+    method: {
+      type: String,
+      default: "",
+    },
+    path: {
+      type: String,
+      default: "",
+    },
+    status: {
+      type: String,
+      enum: ["processing", "completed"],
+      default: "processing",
     },
     statusCode: {
       type: Number,
-      required: true,
+      default: 200,
     },
     responseBody: {
       type: mongoose.Schema.Types.Mixed,
-      required: true,
+      default: null,
     },
     createdAt: {
       type: Date,
       default: Date.now,
-      expires: 86400, // MongoDB automatically deletes documents after 24 hours (86400 seconds)
+      expires: 86400, // 24 hours TTL
     },
   },
   {
@@ -33,6 +44,9 @@ const idempotencySchema = new mongoose.Schema(
     versionKey: false,
   }
 );
+
+// Compound unique index prevents cross-tenant key collisions while guaranteeing per-vendor atomicity
+idempotencySchema.index({ vendor: 1, key: 1 }, { unique: true });
 
 const IdempotencyKey = mongoose.model("IdempotencyKey", idempotencySchema);
 

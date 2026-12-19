@@ -21,7 +21,7 @@ export function QuickViewModal({
   accentColor = "#E11D48",
   onOpenCheckout,
 }: QuickViewModalProps) {
-  const { addItem } = useVendorCart(handle);
+  const { items: cartItems, addItem } = useVendorCart(handle);
 
   const [selectedVariantId, setSelectedVariantId] = useState<string>("");
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -36,19 +36,43 @@ export function QuickViewModal({
     }
   }, [product]);
 
+  const selectedVariant =
+    product?.variants?.find((v: any) => v._id === selectedVariantId) ||
+    product?.variants?.[0];
+  const stock = selectedVariant?.quantity ?? 0;
+
+  // Clamp quantity when switching to a variant with lower stock
+  useEffect(() => {
+    if (stock > 0 && quantity > stock) {
+      setQuantity(stock);
+    }
+  }, [stock, quantity]);
+
   if (!product) return null;
 
-  const selectedVariant =
-    product.variants?.find((v: any) => v._id === selectedVariantId) ||
-    product.variants?.[0];
-  const stock = selectedVariant?.quantity ?? 0;
   const price = selectedVariant?.price || product.basePrice || 0;
+  const existingInCartQty = selectedVariant
+    ? cartItems.reduce(
+        (sum, item) =>
+          item.productId === product._id &&
+          (item.variantId === selectedVariant._id ||
+            item.variantLabel === selectedVariant.label)
+            ? sum + item.quantity
+            : sum,
+        0
+      )
+    : 0;
+  const remainingCanAdd = Math.max(0, stock - existingInCartQty);
 
   const handleIncrement = () => {
-    if (quantity < stock) {
+    if (quantity < remainingCanAdd) {
       setQuantity((q) => q + 1);
     } else {
-      toast.error(`Only ${stock} items available.`);
+      toast.error(
+        existingInCartQty > 0
+          ? `Only ${stock} available (${existingInCartQty} already in your bag).`
+          : `Only ${stock} items available.`
+      );
     }
   };
 
@@ -62,6 +86,14 @@ export function QuickViewModal({
       toast.error("This variant is currently out of stock.");
       return;
     }
+    if (remainingCanAdd <= 0) {
+      toast.error(`All ${stock} available piece(s) are already in your bag.`);
+      return;
+    }
+    if (quantity > remainingCanAdd) {
+      toast.error(`Only ${remainingCanAdd} more piece(s) can be added.`);
+      return;
+    }
 
     addItem({
       productId: product._id,
@@ -71,6 +103,7 @@ export function QuickViewModal({
       quantity,
       image: product.images?.[activeImageIndex]?.url || product.images?.[0]?.url,
       variantLabel: selectedVariant.label,
+      maxStock: stock,
     });
 
     toast.success(

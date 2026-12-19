@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { roundNaira } from "../utils/money.js";
 
 const supplierSchema = new mongoose.Schema(
   {
@@ -93,6 +94,7 @@ const supplierSchema = new mongoose.Schema(
           status: { type: String, enum: ["ordered", "delivered"], default: "ordered" },
           date: { type: Date, default: Date.now },
           customRequest: { type: mongoose.Schema.Types.ObjectId, ref: "CustomRequest", default: null },
+          materialId: { type: String, default: null },
           materialIndex: { type: Number, default: null },
         },
       ],
@@ -105,12 +107,11 @@ const supplierSchema = new mongoose.Schema(
 
 supplierSchema.index({ vendor: 1, status: 1 });
 supplierSchema.index({ vendor: 1, name: "text", materials: "text" });
+supplierSchema.index({ vendor: 1, "purchases.customRequest": 1 });
 
 /* ── Pre-save: update amounts and dates ── */
 supplierSchema.pre("save", function () {
   if (this.purchases && this.purchases.length > 0) {
-    // To find the last purchase, we look at the one with the latest date. 
-    // If dates are identical (e.g. same day), the one added last (at the end of the array) wins.
     let lastPurchase = this.purchases[0];
     for (let i = 1; i < this.purchases.length; i++) {
       const p = this.purchases[i];
@@ -118,16 +119,19 @@ supplierSchema.pre("save", function () {
         lastPurchase = p;
       }
     }
-    
-    this.lastPurchaseAmount = lastPurchase.amount;
+
+    this.lastPurchaseAmount = roundNaira(lastPurchase.amount);
     this.lastPurchaseDate = lastPurchase.date;
 
-    // Compute totals
-    const totalAmount = this.purchases.reduce((sum, p) => sum + (p.amount || 0), 0);
-    const totalPaid = this.purchases.reduce((sum, p) => sum + (p.paidAmount || 0), 0);
-    
+    const totalAmount = roundNaira(
+      this.purchases.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    );
+    const totalPaid = roundNaira(
+      this.purchases.reduce((sum, p) => sum + (Number(p.paidAmount) || 0), 0)
+    );
+
     this.totalPurchaseAmount = totalAmount;
-    this.outstandingBalance = totalAmount - totalPaid;
+    this.outstandingBalance = roundNaira(Math.max(0, totalAmount - totalPaid));
   } else {
     this.lastPurchaseAmount = 0;
     this.lastPurchaseDate = null;

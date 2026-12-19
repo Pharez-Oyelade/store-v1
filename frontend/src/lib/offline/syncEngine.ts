@@ -3,6 +3,7 @@ import api from "@/lib/api";
 import { queryClient } from "@/lib/react-query";
 import {
   getPendingMutations,
+  recoverStaleSyncingMutations,
   markMutationSyncing,
   markMutationFailed,
   removeMutation,
@@ -13,7 +14,40 @@ import {
   removeLocalRecord,
 } from "./outbox";
 import { useNetworkStore, registerSyncTrigger } from "@/store/networkStore";
+import { useAuthStore } from "@/store/authStore";
 import toast from "react-hot-toast";
+
+/**
+ * Replace any tempId substrings inside an API endpoint URL (e.g. /suppliers/temp_supplier_123)
+ */
+function reconcileEndpoint(endpoint: string, idMap: Record<string, string>): string {
+  let result = endpoint;
+  for (const [tempId, serverId] of Object.entries(idMap)) {
+    if (result.includes(tempId)) {
+      result = result.split(tempId).join(serverId);
+    }
+  }
+  return result;
+}
+
+function referencesFailedTempId(value: unknown, failedTempIds: Set<string>): boolean {
+  if (failedTempIds.size === 0 || value == null) return false;
+  if (typeof value === "string") {
+    for (const id of failedTempIds) {
+      if (value.includes(id)) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => referencesFailedTempId(item, failedTempIds));
+  }
+  if (typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).some((v) =>
+      referencesFailedTempId(v, failedTempIds)
+    );
+  }
+  return false;
+}
 
 /**
  * Recursively scans an object and replaces any values that match a known tempId
@@ -47,17 +81,18 @@ function reconcilePayload(data: any, idMap: Record<string, string>): any {
 /**
  * Execute synchronization for all pending outbox mutations.
  */
-export async function syncPendingMutations(): Promise<void> {
+export async function syncPendingMutations(
+  options: { forceRetry?: boolean } = {}
+): Promise<void> {
   const store = useNetworkStore.getState();
+  const currentVendorId = useAuthStore.getState().vendor?._id;
 
-  // If already syncing or offline, bail
   if (store.isSyncing) return;
   if (!navigator.onLine) {
     store.setOnline(false);
     return;
   }
 
-  // Acquire sync lock immediately to prevent concurrent race conditions
   store.setSyncing(true);
   store.setOnline(true);
 
@@ -65,6 +100,9 @@ export async function syncPendingMutations(): Promise<void> {
   let failedCount = 0;
 
   try {
+    // Recover any items left in "syncing" state from a previous tab close/crash
+    await recoverStaleSyncingMutations();
+
     const pending = await getPendingMutations();
     if (pending.length === 0) {
       await store.refreshQueue();
@@ -72,16 +110,30 @@ export async function syncPendingMutations(): Promise<void> {
     }
 
     const idMap = await getAllIdMappings();
+    const failedTempIds = new Set<string>();
 
     for (const mutation of pending) {
-      // Re-check online status before each request
       if (!navigator.onLine) {
         store.setOnline(false);
         break;
       }
 
-      // If item has permanently failed 3+ times, don't auto-retry in background loop
-      if (mutation.status === "failed" && (mutation.retryCount || 0) >= 3) {
+      // Skip mutations belonging to another vendor workspace (cross-account safety guard)
+      if (mutation.vendorId && currentVendorId && mutation.vendorId !== currentVendorId) {
+        continue;
+      }
+
+      // Skip permanently failed items during automatic background loops unless explicitly forced
+      if (!options.forceRetry && mutation.status === "failed" && (mutation.retryCount || 0) >= 3) {
+        if (mutation.tempId) failedTempIds.add(mutation.tempId);
+        continue;
+      }
+
+      // Dependency barrier: halt child mutations referencing a tempId whose parent create failed
+      if (
+        referencesFailedTempId(mutation.endpoint, failedTempIds) ||
+        referencesFailedTempId(mutation.payload, failedTempIds)
+      ) {
         continue;
       }
 
@@ -89,7 +141,8 @@ export async function syncPendingMutations(): Promise<void> {
       await store.refreshQueue();
 
       try {
-        // 1. Reconcile temporary IDs in payload (e.g. newly created customer or demand references)
+        // 1. Reconcile temporary IDs in BOTH endpoint URL and payload
+        const preparedEndpoint = reconcileEndpoint(mutation.endpoint, idMap);
         const preparedPayload = reconcilePayload(mutation.payload, idMap);
 
         let response: any;
@@ -98,7 +151,6 @@ export async function syncPendingMutations(): Promise<void> {
         if (mutation.blobIds && mutation.blobIds.length > 0) {
           const formData = new FormData();
 
-          // Append non-file fields
           for (const [key, value] of Object.entries(preparedPayload)) {
             if (typeof value === "object" && value !== null) {
               formData.append(key, JSON.stringify(value));
@@ -107,7 +159,6 @@ export async function syncPendingMutations(): Promise<void> {
             }
           }
 
-          // Append binary blobs
           for (const blobId of mutation.blobIds) {
             const blobRecord = await getBlob(blobId);
             if (blobRecord) {
@@ -116,7 +167,7 @@ export async function syncPendingMutations(): Promise<void> {
           }
 
           response = await api({
-            url: mutation.endpoint,
+            url: preparedEndpoint,
             method: mutation.method,
             data: formData,
             headers: {
@@ -124,9 +175,8 @@ export async function syncPendingMutations(): Promise<void> {
             },
           });
         } else {
-          // Standard JSON payload
           response = await api({
-            url: mutation.endpoint,
+            url: preparedEndpoint,
             method: mutation.method,
             data: preparedPayload,
             headers: {
@@ -136,7 +186,6 @@ export async function syncPendingMutations(): Promise<void> {
           });
         }
 
-        // 3. Save ID mapping if a temporary ID was used
         const createdId = response?._id || response?.data?._id;
         if (mutation.tempId && createdId) {
           await saveIdMapping(mutation.tempId, createdId);
@@ -144,47 +193,43 @@ export async function syncPendingMutations(): Promise<void> {
           await removeLocalRecord(mutation.tempId);
         }
 
-        // 4. Clean up stored media blobs
         if (mutation.blobIds) {
           for (const blobId of mutation.blobIds) {
             await removeBlob(blobId);
           }
         }
 
-        // 5. Remove mutation from outbox
         await removeMutation(mutation.id);
         syncedCount++;
 
-        // 6. Refresh relevant queries
         invalidateQueriesForEntity(mutation.entityType);
       } catch (err: any) {
         console.error(`[SyncEngine] Failed mutation ${mutation.id}:`, err);
         const errorMessage = err?.message || "Sync failed. Connection error.";
 
-        // Only treat as a network disconnect if the browser is actually offline.
-        // Note: api.ts response interceptor strips AxiosError into a plain Error,
-        // so err.response and err.code are always undefined. navigator.onLine is the
-        // only reliable signal for network state.
+        if (mutation.tempId) failedTempIds.add(mutation.tempId);
+
         if (!navigator.onLine) {
           store.setOnline(false);
           await markMutationFailed(mutation.id, "Network connection lost during sync.");
           break;
         }
 
-        // If authentication expired (401), halt sync queue until user re-authenticates
         if (err?.status === 401) {
           await markMutationFailed(mutation.id, "Session expired. Please log in to sync.");
           break;
         }
 
-        // Server returned an error (400, 403, 500, etc.) — record it and continue with next item
         await markMutationFailed(mutation.id, errorMessage);
         failedCount++;
       }
     }
   } finally {
     store.setSyncing(false);
-    store.setLastSyncAt(new Date());
+    // Only record lastSyncAt when actual items synced (prevents false-positive "All synced" banner on every tab focus)
+    if (syncedCount > 0) {
+      store.setLastSyncAt(new Date());
+    }
     await store.refreshQueue();
 
     if (syncedCount > 0) {
@@ -203,6 +248,7 @@ export async function syncPendingMutations(): Promise<void> {
 }
 
 function invalidateQueriesForEntity(entityType: string) {
+  queryClient.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
   switch (entityType) {
     case "demand":
       queryClient.invalidateQueries({ queryKey: ["custom-requests"] });
@@ -211,6 +257,8 @@ function invalidateQueriesForEntity(entityType: string) {
       break;
     case "order":
       queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
       queryClient.invalidateQueries({ queryKey: ["analytics"] });
       break;
     case "customer":
@@ -221,6 +269,8 @@ function invalidateQueriesForEntity(entityType: string) {
       break;
     case "invoice":
       queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["custom-requests"] });
       break;
     case "supplier":
       queryClient.invalidateQueries({ queryKey: ["suppliers"] });

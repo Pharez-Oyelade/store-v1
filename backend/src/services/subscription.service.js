@@ -7,88 +7,100 @@ import {
 } from "./email.service.js";
 
 const SYNC_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes TTL
+const MAX_CACHE_ENTRIES = 5000;
 const vendorSyncCache = new Map();
 
-/**
- * Invalidate in-memory sync cache for a vendor (e.g. after upgrade/renewal/cancellation)
- */
+function setCacheEntry(key, value) {
+  if (vendorSyncCache.has(key)) {
+    vendorSyncCache.delete(key);
+  } else if (vendorSyncCache.size >= MAX_CACHE_ENTRIES) {
+    // Evict oldest LRU entry
+    const oldestKey = vendorSyncCache.keys().next().value;
+    if (oldestKey !== undefined) vendorSyncCache.delete(oldestKey);
+  }
+  vendorSyncCache.set(key, value);
+}
+
 export function invalidateVendorSyncCache(vendorId) {
   if (vendorId) {
     vendorSyncCache.delete(vendorId.toString());
   }
 }
 
-/**
- * Clears the entire sync cache (useful for testing or full reset)
- */
 export function clearAllVendorSyncCache() {
   vendorSyncCache.clear();
 }
 
 /**
  * Evaluates and synchronizes a vendor's subscription status in real-time.
- * Checks for expiration (downgrade to Free) or upcoming expiry warnings.
- * Uses a 5-minute in-memory cache to prevent database hammering on every request.
+ * Uses atomic conditional updates so concurrent requests / cron sweeps never
+ * send duplicate downgrade or expiry notices.
+ * Returns { plan, status } when synced so protect.js stays fresh in-memory.
  */
 export async function syncVendorSubscription(vendorId, force = false) {
   if (!vendorId) return null;
 
   const key = vendorId.toString();
-  const lastSync = vendorSyncCache.get(key);
-  if (!force && lastSync && Date.now() - lastSync < SYNC_CACHE_TTL_MS) {
-    return null;
+  const cached = vendorSyncCache.get(key);
+  if (!force && cached && Date.now() - cached.syncedAt < SYNC_CACHE_TTL_MS) {
+    return { plan: cached.plan, status: cached.status };
   }
 
   try {
     const sub = await Subscription.findOne({ vendor: vendorId });
     if (!sub) return null;
 
-    vendorSyncCache.set(key, Date.now());
-
     const now = new Date();
 
-    // 1. Check if paid plan or trial has expired
+    // 1. Atomically downgrade expired paid plan or trial
     if (sub.currentPeriodEnd && sub.currentPeriodEnd < now && sub.plan !== "free") {
       const prevPlan = sub.plan;
-      
-      // Downgrade to Free
-      sub.plan = "free";
-      sub.status = "active";
-      sub.isTrial = false;
-      sub.currentPeriodStart = now;
-      sub.currentPeriodEnd = null;
-      sub.expiryNoticeSent = false;
-      await sub.save();
-
-      const vendor = await Vendor.findByIdAndUpdate(
-        vendorId,
+      const downgraded = await Subscription.findOneAndUpdate(
         {
-          subscriptionPlan: "free",
-          subscriptionStatus: "active",
+          _id: sub._id,
+          plan: { $ne: "free" },
+          currentPeriodEnd: { $lt: now },
+        },
+        {
+          $set: {
+            plan: "free",
+            status: "active",
+            isTrial: false,
+            currentPeriodStart: now,
+            currentPeriodEnd: null,
+            expiryNoticeSent: false,
+          },
         },
         { new: true }
       );
 
-      // Create in-app notification
-      await createNotification(vendorId, {
-        title: "Subscription Ended — Moved to Free Plan",
-        message: `Your ${prevPlan.toUpperCase()} plan/trial has expired. Your store is now on the Free Plan (5 products, 5 orders/mo).`,
-        type: "subscription",
-        actionUrl: "/dashboard/settings",
-      });
+      if (downgraded) {
+        const vendor = await Vendor.findByIdAndUpdate(
+          vendorId,
+          { subscriptionPlan: "free", subscriptionStatus: "active" },
+          { new: true }
+        );
 
-      // Send email if vendor has email
-      if (vendor?.email) {
-        await sendSubscriptionExpiredEmail(vendor.email, {
-          businessName: vendor.businessName,
-          plan: prevPlan.charAt(0).toUpperCase() + prevPlan.slice(1),
-        });
+        await createNotification(vendorId, {
+          title: "Subscription Ended — Moved to Free Plan",
+          message: `Your ${prevPlan.toUpperCase()} plan${sub.isTrial ? " trial" : ""} has expired. Your store is now on the Free Plan (5 products, 5 orders/mo).`,
+          type: "subscription",
+          actionUrl: "/dashboard/settings?tab=billing",
+        }).catch(() => {});
+
+        if (vendor?.email) {
+          sendSubscriptionExpiredEmail(vendor.email, {
+            businessName: vendor.businessName,
+            plan: prevPlan.charAt(0).toUpperCase() + prevPlan.slice(1),
+          }).catch(() => {});
+        }
+
+        setCacheEntry(key, { syncedAt: Date.now(), plan: "free", status: "active" });
+        return { plan: "free", status: "active" };
       }
-
-      return sub;
     }
 
-    // 2. Check for pre-expiry warning (3 days or less remaining)
+    // 2. Atomically flag & dispatch pre-expiry warning (3 days or less remaining)
     if (
       sub.currentPeriodEnd &&
       sub.currentPeriodEnd > now &&
@@ -99,29 +111,36 @@ export async function syncVendorSubscription(vendorId, force = false) {
       const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 
       if (diffDays <= 3) {
-        sub.expiryNoticeSent = true;
-        await sub.save();
+        const claimedNotice = await Subscription.findOneAndUpdate(
+          { _id: sub._id, expiryNoticeSent: false },
+          { $set: { expiryNoticeSent: true } },
+          { new: true }
+        );
 
-        const vendor = await Vendor.findById(vendorId);
+        if (claimedNotice) {
+          const vendor = await Vendor.findById(vendorId);
+          const planLabel = sub.plan.charAt(0).toUpperCase() + sub.plan.slice(1);
 
-        await createNotification(vendorId, {
-          title: "Subscription Expiring Soon",
-          message: `Your ${sub.plan.toUpperCase()} plan ${sub.isTrial ? "trial " : ""}expires in ${diffDays} day(s). Renew or upgrade to maintain 50 products and 25 orders/mo.`,
-          type: "subscription",
-          actionUrl: "/dashboard/settings",
-        });
+          await createNotification(vendorId, {
+            title: "Subscription Expiring Soon",
+            message: `Your ${planLabel} plan ${sub.isTrial ? "trial " : ""}expires in ${diffDays} day(s). Renew in Settings to keep uninterrupted access to your plan features.`,
+            type: "subscription",
+            actionUrl: "/dashboard/settings?tab=billing",
+          }).catch(() => {});
 
-        if (vendor?.email) {
-          await sendSubscriptionExpiringEmail(vendor.email, {
-            businessName: vendor.businessName,
-            plan: sub.plan.charAt(0).toUpperCase() + sub.plan.slice(1),
-            daysLeft: diffDays,
-          });
+          if (vendor?.email) {
+            sendSubscriptionExpiringEmail(vendor.email, {
+              businessName: vendor.businessName,
+              plan: planLabel,
+              daysLeft: diffDays,
+            }).catch(() => {});
+          }
         }
       }
     }
 
-    return sub;
+    setCacheEntry(key, { syncedAt: Date.now(), plan: sub.plan, status: sub.status });
+    return { plan: sub.plan, status: sub.status };
   } catch (err) {
     console.error("[SubscriptionService] Sync error:", err.message);
     return null;
@@ -132,16 +151,19 @@ export async function syncVendorSubscription(vendorId, force = false) {
  * Batch sweep for automated background checks
  */
 export async function processAllSubscriptionExpiries() {
+  let processed = 0;
   try {
     const activeSubs = await Subscription.find({
       plan: { $ne: "free" },
       currentPeriodEnd: { $exists: true, $ne: null },
-    });
+    }).select("vendor");
 
     for (const sub of activeSubs) {
       await syncVendorSubscription(sub.vendor, true);
+      processed++;
     }
   } catch (err) {
     console.error("[SubscriptionService] Batch process error:", err.message);
   }
+  return { processed };
 }

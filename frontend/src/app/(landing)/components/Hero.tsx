@@ -1,6 +1,5 @@
 "use client";
 
-import Button from "@/components/custom/Button";
 import Link from "next/link";
 import Image from "next/image";
 import { motion, useScroll, useTransform, easeOut } from "framer-motion";
@@ -74,27 +73,19 @@ const Hero = () => {
           transition={{ delay: 0.5, duration: 0.6, ease: easeOut }}
           className="flex flex-col sm:flex-row items-start sm:items-center gap-4 pt-2"
         >
-          <Link href="/register">
-            <Button
-              size="large"
-              variant="primary"
-              className="shadow-lg active:scale-95 hover:shadow-brand-500/50 transition-shadow"
-            >
-              Start 14-Day Free Trial
-            </Button>
+          <Link
+            href="/register"
+            className="inline-flex h-12 items-center justify-center rounded-md bg-brand-700 px-6 text-base font-medium text-white shadow-lg transition-all hover:bg-brand-800 hover:shadow-brand-500/40 active:scale-95"
+          >
+            Start 14-Day Free Trial
           </Link>
 
-          <Link href="/how-it-works">
-            <Button
-              size="large"
-              variant="ghost"
-              className="hover:bg-brand-50 text-brand-700 group active:scale-95"
-            >
-              <span className="flex items-center gap-2">
-                <span>See how it works</span>
-                <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-              </span>
-            </Button>
+          <Link
+            href="/how-it-works"
+            className="group inline-flex h-12 items-center justify-center gap-2 rounded-md px-6 text-base font-medium text-brand-700 transition-all hover:bg-brand-50 active:scale-95"
+          >
+            <span>See how it works</span>
+            <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
           </Link>
         </motion.div>
 
@@ -126,7 +117,7 @@ const Hero = () => {
         transition={{ delay: 0.4, duration: 0.8, ease: easeOut }}
         className="w-full md:flex-1 mt-10 md:mt-0 z-10 min-w-0"
       >
-        <div className="relative w-full aspect-[4/3] scale-110 origin-center transition-transform duration-300 ease-in-out group">
+        <div className="relative w-full aspect-[4/3] origin-center transition-transform duration-300 ease-in-out group">
           <Image
             fill
             src="/vendra_dash.png"
@@ -195,10 +186,10 @@ const Hero = () => {
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 1.2, duration: 0.6, ease: easeOut }}
-            className="absolute -top-[30%] -right-[50%] -rotate-3 glass-card p-3 lg:p-4 rounded-xl shadow-xl border-glow w-[30%] max-w-[196px] hidden sm:block"
+            className="absolute top-[4%] right-[2%] -rotate-3 glass-card p-3 lg:p-4 rounded-xl shadow-xl border-glow w-[32%] max-w-[196px] hidden sm:block"
           >
             <h3 className="text-[10px] lg:text-xs text-gray-500 font-medium uppercase tracking-wider mb-1">
-              Today's Revenue
+              Today&apos;s Revenue
             </h3>
             <div className="flex items-baseline gap-1.5 flex-wrap">
               <span className="text-lg lg:text-2xl font-bold text-gray-900">

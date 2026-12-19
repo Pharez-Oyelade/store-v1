@@ -350,23 +350,17 @@ export default function HowItWorksPage() {
             minutes. Experience the ease of Vendra today.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center pt-4">
-            <Link href="/login">
-              <Button
-                variant="primary"
-                className="bg-accent-500 hover:bg-accent-600 text-brand-950 border-none font-bold"
-                size="large"
-              >
-                Get Started Free
-              </Button>
+            <Link
+              href="/register"
+              className="inline-flex h-12 items-center justify-center rounded-md bg-accent-500 px-6 text-base font-bold text-brand-950 transition-colors hover:bg-accent-600"
+            >
+              Get Started Free
             </Link>
-            <Link href="/about">
-              <Button
-                variant="outline"
-                className="border-white text-white hover:bg-white/10"
-                size="large"
-              >
-                Learn About Vendra
-              </Button>
+            <Link
+              href="/about"
+              className="inline-flex h-12 items-center justify-center rounded-md border border-white px-6 text-base font-medium text-white transition-colors hover:bg-white/10"
+            >
+              Learn About Vendra
             </Link>
           </div>
         </motion.div>
