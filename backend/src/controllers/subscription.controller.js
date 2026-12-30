@@ -1,8 +1,5 @@
 import Subscription, { PLAN_PRICES } from "../models/subscriptionModel.js";
 import Vendor from "../models/vendorModel.js";
-import Invoice from "../models/invoiceModel.js";
-import Order from "../models/orderModel.js";
-import CustomRequest from "../models/customRequestModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import {
@@ -16,12 +13,23 @@ import {
   invalidateVendorSyncCache,
   processAllSubscriptionExpiries,
 } from "../services/subscription.service.js";
-import { depleteInventory } from "./order.controller.js";
 import {
-  sendOnlinePaymentConfirmationEmail,
-  sendStorePaymentNotificationEmail,
-} from "../services/email.service.js";
+  claimPaymentReference,
+  markPaymentClaimSucceeded,
+  releasePaymentClaim,
+  creditInvoicePayment,
+  fromKobo,
+} from "../services/paymentLedger.service.js";
+import { getPrimaryFrontendUrl } from "../utils/html.js";
 
+function isValidPaidPlan(plan) {
+  return (
+    typeof plan === "string" &&
+    Object.prototype.hasOwnProperty.call(PLAN_PRICES, plan) &&
+    plan !== "maison" &&
+    PLAN_PRICES[plan] > 0
+  );
+}
 
 /**
  * Initialize a subscription upgrade/payment
@@ -31,25 +39,32 @@ export const initializeUpgrade = asyncHandler(async (req, res) => {
   const { plan } = req.body;
   const vendor = req.vendor;
 
-  if (!plan || !PLAN_PRICES.hasOwnProperty(plan)) {
+  if (!plan || !Object.prototype.hasOwnProperty.call(PLAN_PRICES, plan)) {
     return sendError(res, "Invalid subscription plan selected", 400);
   }
 
   const amount = PLAN_PRICES[plan] * 100; // Paystack expects amount in kobo
 
-  // If free plan, no need to initialize payment - update immediately
+  // If free plan, no need to initialize payment - downgrade immediately
   if (amount === 0) {
     if (plan === "maison") {
       return sendError(res, "Please contact sales for The Maison plan", 400);
     }
-    
+
     vendor.subscriptionPlan = plan;
     vendor.subscriptionStatus = "active";
     await vendor.save();
 
     await Subscription.findOneAndUpdate(
       { vendor: vendor._id },
-      { plan, status: "active", cancelAtPeriodEnd: false },
+      {
+        plan,
+        status: "active",
+        isTrial: false,
+        expiryNoticeSent: false,
+        cancelAtPeriodEnd: false,
+        currentPeriodEnd: null,
+      },
       { upsert: true }
     );
 
@@ -58,19 +73,129 @@ export const initializeUpgrade = asyncHandler(async (req, res) => {
     return sendSuccess(res, { isFree: true, plan }, `Successfully changed to ${plan} plan`);
   }
 
-  // Initialize transaction with Paystack
+  const frontendUrl = getPrimaryFrontendUrl();
   const paystackData = await initializeTransaction({
-    email: vendor.email || `vendor-${vendor._id}@sabistore.com`, // email is optional in vendor, but required by paystack
+    email: vendor.email || `vendor-${vendor._id}@tryvendra.ng`,
     amount,
+    callback_url: `${frontendUrl}/dashboard/settings?tab=billing&sub_plan=${encodeURIComponent(plan)}`,
     metadata: {
-      vendorId: vendor._id,
+      kind: "subscription",
+      vendorId: vendor._id.toString(),
       plan,
+      expectedAmountKobo: amount,
     },
-    // callback_url: `${process.env.FRONTEND_URL}/dashboard/settings/billing/verify`
   });
 
-  return sendSuccess(res, paystackData, "Payment initialized successfully");
+  return sendSuccess(res, { ...paystackData, amountKobo: amount, plan }, "Payment initialized successfully");
 });
+
+/**
+ * Activate a paid subscription atomically & idempotently via PaymentTransaction ledger.
+ */
+async function activatePaidSubscription({
+  vendorId,
+  plan,
+  paymentData,
+  notificationTitle = "Subscription Upgraded",
+  notificationMessage,
+}) {
+  if (!isValidPaidPlan(plan)) {
+    const err = new Error("Invalid subscription plan in payment metadata");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const expectedKobo = PLAN_PRICES[plan] * 100;
+  const paidKobo = Math.round(Number(paymentData.amount) || 0);
+  const currency = String(paymentData.currency || "NGN").toUpperCase();
+
+  if (currency !== "NGN") {
+    const err = new Error(`Unsupported payment currency: ${currency}`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (paidKobo < expectedKobo) {
+    const err = new Error(
+      `Paid amount (₦${fromKobo(paidKobo).toLocaleString("en-NG")}) is less than required ${plan} plan price (₦${PLAN_PRICES[plan].toLocaleString("en-NG")})`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const claim = await claimPaymentReference({
+    reference: paymentData.reference,
+    kind: "subscription",
+    vendorId,
+    entityId: vendorId,
+    plan,
+    amountKobo: paidKobo,
+    currency,
+    channel: paymentData.channel || "card",
+  });
+
+  if (!claim.claimed) {
+    if (
+      claim.existing &&
+      claim.existing.kind === "subscription" &&
+      claim.existing.vendor?.toString() === vendorId.toString() &&
+      claim.existing.plan === plan
+    ) {
+      return { alreadyProcessed: true, plan };
+    }
+    const err = new Error("This payment reference has already been used");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  try {
+    const vendor = await Vendor.findById(vendorId);
+    if (!vendor) {
+      const err = new Error("Vendor not found");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    vendor.subscriptionPlan = plan;
+    vendor.subscriptionStatus = "active";
+    await vendor.save();
+
+    const now = new Date();
+    const subscriptionPeriodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    await Subscription.findOneAndUpdate(
+      { vendor: vendor._id },
+      {
+        plan,
+        status: "active",
+        isTrial: false,
+        expiryNoticeSent: false,
+        cancelAtPeriodEnd: false,
+        paystackCustomerCode: paymentData.customer?.customer_code,
+        currentPeriodStart: now,
+        currentPeriodEnd: subscriptionPeriodEnd,
+      },
+      { upsert: true, new: true }
+    );
+
+    await markPaymentClaimSucceeded(paymentData.reference);
+    invalidateVendorSyncCache(vendor._id);
+
+    await createNotification(vendor._id, {
+      title: notificationTitle,
+      message:
+        notificationMessage ||
+        `Your account has been upgraded to the ${plan} plan.`,
+      type: "subscription",
+      actionUrl: `/dashboard/settings?tab=billing`,
+    }).catch(() => {});
+
+    return { alreadyProcessed: false, plan };
+  } catch (err) {
+    await releasePaymentClaim(paymentData.reference);
+    throw err;
+  }
+}
 
 /**
  * Verify a payment and upgrade subscription
@@ -85,7 +210,7 @@ export const verifyUpgrade = asyncHandler(async (req, res) => {
 
   const paymentData = await verifyTransaction(reference);
 
-  if (paymentData.status !== "success") {
+  if (!paymentData || paymentData.status !== "success") {
     return sendError(res, "Payment was not successful", 400);
   }
 
@@ -95,48 +220,25 @@ export const verifyUpgrade = asyncHandler(async (req, res) => {
     return sendError(res, "Invalid payment metadata", 400);
   }
 
-  // Ensure this payment was meant for the current vendor
   if (vendorId.toString() !== req.vendor._id.toString()) {
     return sendError(res, "Unauthorized transaction verification", 403);
   }
 
-  // Update vendor plan
-  const vendor = await Vendor.findById(vendorId);
-  if (!vendor) {
-    return sendError(res, "Vendor not found", 404);
-  }
-
-  vendor.subscriptionPlan = plan;
-  vendor.subscriptionStatus = "active";
-  await vendor.save();
-
-  // Also update or create the Subscription record
-  const subscriptionPeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days access
-
-  await Subscription.findOneAndUpdate(
-    { vendor: vendor._id },
-    {
-      plan,
-      status: "active",
-      isTrial: false,
-      expiryNoticeSent: false,
-      paystackCustomerCode: paymentData.customer?.customer_code,
-      currentPeriodStart: new Date(),
-      currentPeriodEnd: subscriptionPeriodEnd,
-    },
-    { upsert: true, new: true }
-  );
-
-  invalidateVendorSyncCache(vendor._id);
-
-  await createNotification(vendor._id, {
-    title: "Subscription Upgraded",
-    message: `Your account has been upgraded to the ${plan} plan.`,
-    type: "subscription",
-    actionUrl: `/dashboard/settings`,
+  const result = await activatePaidSubscription({
+    vendorId: req.vendor._id,
+    plan,
+    paymentData,
+    notificationTitle: "Subscription Upgraded",
+    notificationMessage: `Your account has been upgraded to the ${plan} plan.`,
   });
 
-  return sendSuccess(res, { plan }, `Successfully upgraded to ${plan} plan`);
+  return sendSuccess(
+    res,
+    { plan: result.plan, alreadyProcessed: result.alreadyProcessed },
+    result.alreadyProcessed
+      ? `Subscription already upgraded to ${result.plan} plan`
+      : `Successfully upgraded to ${result.plan} plan`
+  );
 });
 
 /**
@@ -155,147 +257,96 @@ export const paystackWebhook = asyncHandler(async (req, res) => {
 
   const event = req.body;
 
-  // Handle specific events (e.g., charge.success for recurring subscriptions or invoices)
   if (event.event === "charge.success") {
     const paymentData = event.data;
-    const metadata = paymentData.metadata || {};
+    const metadata = paymentData?.metadata || {};
 
-    // ── Branch A: Live Dynamic Invoice Payment ──────────────────────
+    // Mutually exclusive routing: Invoice OR Subscription
     if (metadata.invoiceId) {
+      const currency = String(paymentData.currency || "NGN").toUpperCase();
+      if (currency !== "NGN") {
+        console.warn(`[Paystack Webhook] Ignoring non-NGN invoice charge (${currency})`);
+        return res.status(200).send("Ignored unsupported currency");
+      }
+
+      const paidNaira = fromKobo(paymentData.amount);
       try {
-        const invoice = await Invoice.findById(metadata.invoiceId);
-        if (invoice) {
-          // Idempotency check: don't process duplicate webhook delivery
-          const alreadyProcessed = invoice.paymentHistory?.some(
-            (p) => p.reference === paymentData.reference
-          );
-
-          if (!alreadyProcessed) {
-            const paidNaira = Number(paymentData.amount) / 100;
-
-            invoice.paymentHistory.push({
-              reference: paymentData.reference,
-              amount: paidNaira,
-              channel: paymentData.channel || "card",
-              paidAt: paymentData.paid_at ? new Date(paymentData.paid_at) : new Date(),
-              verifiedBy: "paystack",
-              status: "success",
-              notes: `Online checkout via ${paymentData.channel || "card"}`,
-            });
-
-            invoice.totalPaid += paidNaira;
-            await invoice.save();
-
-            // Sync linked Order
-            if (invoice.order) {
-              const order = await Order.findById(invoice.order);
-              if (order) {
-                order.depositPaid += paidNaira;
-                const remainingBalance = order.totalAmount - order.depositPaid;
-                if (remainingBalance <= 0 && order.status === "pending") {
-                  order.status = "confirmed";
-                  if (!order.stockDepleted) {
-                    await depleteInventory(order);
-                    order.stockDepleted = true;
-                  }
-                }
-                await order.save();
-              }
-            }
-            // Sync linked CustomRequest
-            else if (invoice.customRequest) {
-              const demand = await CustomRequest.findById(invoice.customRequest);
-              if (demand) {
-                demand.depositPaid += paidNaira;
-                const targetPrice = demand.agreedPrice > 0 ? demand.agreedPrice : demand.estimatedPrice;
-                const remainingBalance = targetPrice - demand.depositPaid;
-                if (remainingBalance <= 0 && targetPrice > 0 && demand.status === "quoted") {
-                  demand.status = "confirmed";
-                }
-                await demand.save();
-              }
-            }
-
-            // Create notification for vendor
-            await createNotification(invoice.vendor, {
-              title: "Invoice Payment Received",
-              message: `Payment of ₦${paidNaira.toLocaleString()} received for Invoice #${invoice.invoiceNumber}.`,
-              type: "payment",
-              actionUrl: `/dashboard/invoices/${invoice._id}`,
-            });
-
-            // L10: Send receipt email to customer and payment alert to store
-            try {
-              const vendor = await Vendor.findById(invoice.vendor);
-              const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000").split(",")[0].trim().replace(/\/$/, "");
-              const customerEmail = invoice.customerSnapshot?.email;
-              const viewUrl = `${frontendUrl}/i/${invoice.accessToken}`;
-
-              if (customerEmail) {
-                await sendOnlinePaymentConfirmationEmail(customerEmail, {
-                  customerName: invoice.customerSnapshot?.name || "Customer",
-                  invoiceNumber: invoice.invoiceNumber,
-                  amountPaid: paidNaira,
-                  balanceRemaining: invoice.balanceDue,
-                  storeName: vendor?.businessName || "Vendra Store",
-                  viewUrl,
-                });
-              }
-
-              if (vendor?.email) {
-                await sendStorePaymentNotificationEmail(vendor.email, {
-                  vendorName: vendor.businessName || "Merchant",
-                  invoiceNumber: invoice.invoiceNumber,
-                  customerName: invoice.customerSnapshot?.name || "Customer",
-                  amountPaid: paidNaira,
-                  balanceRemaining: invoice.balanceDue,
-                  channel: paymentData.channel || "Paystack Online",
-                  viewUrl: `${frontendUrl}/dashboard/invoices/${invoice._id}`,
-                });
-              }
-            } catch (emailErr) {
-              console.error("[Invoice Webhook Email Receipt Error]", emailErr.message);
-            }
-          }
-        }
+        await creditInvoicePayment({
+          invoiceId: metadata.invoiceId,
+          reference: paymentData.reference,
+          amountNaira: paidNaira,
+          channel: paymentData.channel || "card",
+          paidAt: paymentData.paid_at ? new Date(paymentData.paid_at) : new Date(),
+          verifiedBy: "paystack",
+          notes: `Online checkout via ${paymentData.channel || "card"}`,
+          useGlobalLedger: true,
+          sendNotifications: true,
+        });
       } catch (err) {
-        console.error("[Invoice Webhook Error]", err);
+        // Non-transient business errors (cancelled/not found/duplicate) should ack 200;
+        // transient DB errors return 500 so Paystack retries.
+        if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
+          console.warn("[Invoice Webhook Skipped]", err.message);
+        } else {
+          console.error("[Invoice Webhook Transient Error]", err);
+          return res.status(500).send("Transient error processing webhook");
+        }
+      }
+    } else if (metadata.vendorId && metadata.plan) {
+      try {
+        await activatePaidSubscription({
+          vendorId: metadata.vendorId,
+          plan: metadata.plan,
+          paymentData,
+          notificationTitle: "Subscription Renewed",
+          notificationMessage: `Your subscription for the ${metadata.plan} plan has been successfully renewed.`,
+        });
+      } catch (err) {
+        if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
+          console.warn("[Subscription Webhook Skipped]", err.message);
+        } else {
+          console.error("[Subscription Webhook Transient Error]", err);
+          return res.status(500).send("Transient error processing webhook");
+        }
       }
     }
-
-    // ── Branch B: SaaS Subscription Upgrade / Renewal ───────────────
-    const { vendorId, plan } = metadata;
-    if (vendorId && plan) {
-      await Vendor.findByIdAndUpdate(vendorId, {
-        subscriptionPlan: plan,
-        subscriptionStatus: "active",
-      });
-      
-      const subscriptionPeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days renewal
-      
-      await Subscription.findOneAndUpdate(
-        { vendor: vendorId },
-        {
-          plan,
-          status: "active",
-          isTrial: false,
-          expiryNoticeSent: false,
-          paystackCustomerCode: paymentData.customer?.customer_code,
-          currentPeriodStart: new Date(),
-          currentPeriodEnd: subscriptionPeriodEnd,
-        },
-        { upsert: true }
+  } else if (event.event === "subscription.disable" || event.event === "subscription.not_renew") {
+    const customerCode = event.data?.customer?.customer_code;
+    if (customerCode) {
+      const sub = await Subscription.findOneAndUpdate(
+        { paystackCustomerCode: customerCode },
+        { $set: { cancelAtPeriodEnd: true } },
+        { new: true }
       );
-
-      invalidateVendorSyncCache(vendorId);
-
-      await createNotification(vendorId, {
-        title: "Subscription Renewed",
-        message: `Your subscription for the ${plan} plan has been successfully renewed.`,
-        type: "subscription",
-        actionUrl: `/dashboard/settings`,
-      });
+      if (sub) {
+        invalidateVendorSyncCache(sub.vendor);
+      }
     }
+  } else if (event.event === "invoice.payment_failed") {
+    const customerCode = event.data?.customer?.customer_code;
+    if (customerCode) {
+      const sub = await Subscription.findOneAndUpdate(
+        { paystackCustomerCode: customerCode },
+        { $set: { status: "past_due" } },
+        { new: true }
+      );
+      if (sub) {
+        await Vendor.updateOne(
+          { _id: sub.vendor },
+          { $set: { subscriptionStatus: "past_due" } }
+        );
+        invalidateVendorSyncCache(sub.vendor);
+        await createNotification(sub.vendor, {
+          title: "Subscription Payment Failed",
+          message:
+            "Your recent subscription renewal payment failed. Please update your billing details to avoid losing paid features.",
+          type: "subscription",
+          actionUrl: "/dashboard/settings?tab=billing",
+        }).catch(() => {});
+      }
+    }
+  } else if (event.event === "refund.processed") {
+    console.info("[Paystack Webhook] Refund processed:", event.data?.transaction_reference);
   }
 
   return res.status(200).send("Webhook received");
@@ -306,28 +357,27 @@ export const paystackWebhook = asyncHandler(async (req, res) => {
  * GET /api/subscriptions/current
  */
 export const getCurrentSubscription = asyncHandler(async (req, res) => {
-  // Sync real-time lifecycle check (bypass cache to ensure fresh settings display)
   await syncVendorSubscription(req.vendor._id, true);
 
-  let sub = await Subscription.findOne({ vendor: req.vendor._id });
-  
-  if (!sub) {
-    sub = await Subscription.create({
-      vendor: req.vendor._id,
-      plan: req.vendor.subscriptionPlan,
-      status: req.vendor.subscriptionStatus,
-    });
+  let subscription = await Subscription.findOne({ vendor: req.vendor._id });
+  if (!subscription) {
+    subscription = {
+      plan: req.vendor.subscriptionPlan || "free",
+      status: req.vendor.subscriptionStatus || "active",
+      isTrial: false,
+      currentPeriodEnd: null,
+    };
   }
 
-  return sendSuccess(res, sub, "Subscription details fetched");
+  return sendSuccess(res, subscription);
 });
 
 /**
- * Background / Admin trigger to check all subscription expiries
+ * Admin / Cron Trigger: Sweep all subscriptions for expiry and warnings
  * POST /api/subscriptions/check-lifecycle
  */
 export const checkSubscriptionLifecycle = asyncHandler(async (req, res) => {
-  await processAllSubscriptionExpiries();
-  return sendSuccess(res, null, "Subscription lifecycles checked and processed");
+  const results = await processAllSubscriptionExpiries();
+  return sendSuccess(res, results, "Subscription lifecycle sweep completed");
 });
-
+export const triggerLifecycleCheck = checkSubscriptionLifecycle;

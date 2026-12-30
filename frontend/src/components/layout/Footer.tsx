@@ -23,7 +23,7 @@ export default function Footer() {
 
   return (
     <footer className="bg-gray-900 text-gray-400">
-      <div className="px-15 py-16">
+      <div className="px-6 md:px-15 py-16">
         <div className="grid grid-cols-2 md:grid-cols-5 gap-10">
           {/* Brand column — spans 2 on md */}
           <div className="col-span-2">
@@ -80,7 +80,7 @@ export default function Footer() {
                 </svg>
               </a>
               <a
-                href="mailto:pharezoyelade@gmail.com"
+                href="mailto:hello@tryvendra.ng"
                 className="w-9 h-9 rounded-lg bg-gray-800 flex items-center justify-center hover:bg-brand-700 hover:text-white transition-colors"
                 aria-label="Email"
               >
@@ -115,7 +115,15 @@ export default function Footer() {
         <div className="border-t border-gray-800 mt-12 pt-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <p className="text-xs">&copy; {year} Vendra. All rights reserved.</p>
           <p className="text-xs">
-            Made by <a href="https://pharez-portfolio.vercel.app/">Pharez</a>
+            Made by{" "}
+            <a
+              href="https://pharez-portfolio.vercel.app/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+            >
+              Pharez
+            </a>
           </p>
         </div>
       </div>

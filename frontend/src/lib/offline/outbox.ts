@@ -11,6 +11,7 @@ export type EntityType =
 
 export interface QueuedMutation {
   id: string; // client UUID (e.g. outbox_1725590000000_abc)
+  vendorId?: string; // Owning vendor workspace ID (prevents cross-account replay)
   tempId?: string; // e.g. temp_demand_123, used to reconcile references
   endpoint: string; // e.g. /custom-requests
   method: "POST" | "PUT" | "PATCH" | "DELETE";
@@ -56,11 +57,11 @@ export function generateLocalId(prefix: string = "temp"): string {
 /* ── Outbox Mutation Operations ────────────────────────────────── */
 
 export async function enqueueMutation(
-  mutation: Omit<QueuedMutation, "id" | "createdAt" | "status" | "retryCount">
+  mutation: Omit<QueuedMutation, "id" | "createdAt" | "status" | "retryCount"> & { id?: string }
 ): Promise<QueuedMutation> {
   const fullMutation: QueuedMutation = {
     ...mutation,
-    id: generateLocalId("outbox"),
+    id: mutation.id || generateLocalId("outbox"),
     createdAt: Date.now(),
     status: "pending",
     retryCount: 0,
@@ -71,6 +72,41 @@ export async function enqueueMutation(
   });
 
   return fullMutation;
+}
+
+/**
+ * Resets any orphaned "syncing" mutations (e.g. tab closed mid-request) back to "pending"
+ * so they are never permanently stuck.
+ */
+export async function recoverStaleSyncingMutations(): Promise<void> {
+  await withStore(STORES.OUTBOX, "readwrite", (store) => {
+    const req = store.getAll();
+    req.onsuccess = () => {
+      const all = (req.result as QueuedMutation[]) || [];
+      for (const item of all) {
+        if (item.status === "syncing") {
+          store.put({ ...item, status: "pending" });
+        }
+      }
+    };
+  });
+}
+
+export async function resetMutationForRetry(id: string): Promise<void> {
+  await withStore(STORES.OUTBOX, "readwrite", (store) => {
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      if (getReq.result) {
+        const item: QueuedMutation = {
+          ...getReq.result,
+          status: "pending",
+          retryCount: 0,
+          error: undefined,
+        };
+        store.put(item);
+      }
+    };
+  });
 }
 
 export async function getPendingMutations(): Promise<QueuedMutation[]> {
@@ -146,6 +182,9 @@ export async function removeMutation(id: string): Promise<void> {
       for (const blobId of item.blobIds) {
         await removeBlob(blobId).catch(() => {});
       }
+    }
+    if (item?.tempId) {
+      await removeLocalRecord(item.tempId).catch(() => {});
     }
   } catch {}
 

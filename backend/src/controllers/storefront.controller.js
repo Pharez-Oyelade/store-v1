@@ -1,3 +1,4 @@
+import jwt from "jsonwebtoken";
 import Vendor from "../models/vendorModel.js";
 import Product from "../models/productModel.js";
 import Customer from "../models/customerModel.js";
@@ -5,15 +6,59 @@ import Order from "../models/orderModel.js";
 import CustomRequest from "../models/customRequestModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
-import { normalizeOrderItems, depleteInventory } from "./order.controller.js";
+import { normalizeOrderItems, depleteInventory } from "../services/inventory.service.js";
 import { createNotification } from "../services/notification.service.js";
 import { uploadMultipleImages } from "../services/cloudinary.service.js";
 import { buildCustomRequestWhatsAppLink } from "../services/whatsapp.service.js";
-import { verifyTransaction, initializeTransaction } from "../services/paystack.service.js";
+import {
+  verifyTransaction,
+  initializeTransaction,
+  createSubaccount,
+} from "../services/paystack.service.js";
+import {
+  claimPaymentReference,
+  markPaymentClaimSucceeded,
+  releasePaymentClaim,
+} from "../services/paymentLedger.service.js";
 import {
   sendNewOrderNotificationEmail,
   sendCustomerOrderConfirmationEmail,
 } from "../services/email.service.js";
+import { roundNaira, toKobo } from "../utils/money.js";
+import { getPrimaryFrontendUrl } from "../utils/html.js";
+import { parsePagination, buildPaginationMeta } from "../utils/pagination.js";
+
+/* ── Helper: Authenticated Vendor Preview Check ──────────────────── */
+function isAuthenticatedOwnerPreview(req, vendor) {
+  if (req.query?.preview !== "true") return false;
+  const token = req.cookies?.access_token;
+  if (!token || !process.env.JWT_SECRET) return false;
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
+    const tokenVendorId = decoded.isTeamMember
+      ? decoded.vendorId?.toString()
+      : decoded.id?.toString();
+    return Boolean(tokenVendorId && tokenVendorId === vendor._id.toString());
+  } catch {
+    return false;
+  }
+}
+
+/* ── Helper: Strip private image publicIds & sold metrics ─────────── */
+function sanitizePublicProduct(product) {
+  const { lowStockThreshold, vendor: _v, __v, ...rest } = product;
+  return {
+    ...rest,
+    images: Array.isArray(rest.images)
+      ? rest.images.map((img) => ({ url: img.url }))
+      : [],
+    variants: Array.isArray(rest.variants)
+      ? rest.variants.map(({ sold, ...vRest }) => vRest)
+      : [],
+  };
+}
 
 /* ── Helper: Evaluate Storefront Readiness ──────────────────────── */
 export async function checkStorefrontEligibility(vendor) {
@@ -40,6 +85,101 @@ export async function checkStorefrontEligibility(vendor) {
   };
 }
 
+/* ── Helper: Validate & Compute Coupon Discount ──────────────────── */
+function evaluateCoupon(vendor, couponCode, subtotal) {
+  if (!couponCode || !String(couponCode).trim()) {
+    return { coupon: null, discountAmount: 0, snapshot: { code: "", amount: 0, percentage: 0 } };
+  }
+
+  const cleanCode = String(couponCode).trim().toUpperCase();
+  const coupon = (vendor.discounts || []).find(
+    (d) => d.code === cleanCode && d.isActive
+  );
+
+  if (!coupon) {
+    return { error: "Invalid or inactive coupon code", status: 404 };
+  }
+
+  const now = new Date();
+  if (coupon.startDate && new Date(coupon.startDate) > now) {
+    return { error: "This coupon code is not active yet", status: 400 };
+  }
+  if (coupon.endDate && new Date(coupon.endDate) < now) {
+    return { error: "This coupon code has expired", status: 400 };
+  }
+  if (coupon.maxUses && (coupon.usedCount || 0) >= coupon.maxUses) {
+    return { error: "This coupon code has reached its usage limit", status: 400 };
+  }
+  if (coupon.minOrderAmount && subtotal < coupon.minOrderAmount) {
+    return {
+      error: `Minimum order amount of ₦${coupon.minOrderAmount.toLocaleString("en-NG")} required for this coupon`,
+      status: 400,
+    };
+  }
+
+  let discountAmount = 0;
+  let percentage = 0;
+  if (coupon.type === "percentage") {
+    const pct = Math.min(100, Math.max(0, Number(coupon.value) || 0));
+    discountAmount = roundNaira((subtotal * pct) / 100);
+    percentage = pct;
+  } else {
+    discountAmount = roundNaira(Math.min(Math.max(0, Number(coupon.value) || 0), subtotal));
+  }
+
+  return {
+    coupon,
+    discountAmount,
+    snapshot: {
+      code: coupon.code,
+      amount: discountAmount,
+      percentage,
+    },
+  };
+}
+
+/* ── Helper: Validate deliveryFee against vendor's deliveryRates ──── */
+function resolveDeliveryFee(vendor, requestedFee, deliveryAddress = {}) {
+  const rates = vendor.storefrontSettings?.deliveryRates || [];
+  const parsedRequested = roundNaira(Math.max(0, Number(requestedFee) || 0));
+
+  if (!Array.isArray(rates) || rates.length === 0) {
+    return parsedRequested;
+  }
+
+  // If vendor configured rates, match by state/location or allow 0 for pickup
+  if (parsedRequested === 0) return 0;
+
+  const state = (deliveryAddress?.state || "").trim().toLowerCase();
+  const city = (deliveryAddress?.city || "").trim().toLowerCase();
+
+  const matchingByLocation = rates.find((r) => {
+    const loc = (r.location || r.name || "").trim().toLowerCase();
+    return loc && (loc === state || loc === city || state.includes(loc));
+  });
+  if (matchingByLocation && Number.isFinite(Number(matchingByLocation.price))) {
+    return roundNaira(Math.max(0, Number(matchingByLocation.price)));
+  }
+
+  // Otherwise match an exact configured rate price to prevent arbitrary negative/tampered fees
+  const exactRate = rates.find(
+    (r) => roundNaira(Number(r.price)) === parsedRequested
+  );
+  if (exactRate) {
+    return roundNaira(Math.max(0, Number(exactRate.price)));
+  }
+
+  // Default to lowest configured rate if none matched and non-zero requested
+  const numericRates = rates
+    .map((r) => Number(r.price))
+    .filter((p) => Number.isFinite(p) && p >= 0);
+  if (numericRates.length > 0) {
+    return roundNaira(Math.min(...numericRates));
+  }
+
+  return parsedRequested;
+}
+
 /* ── GET /api/storefront/resolve-domain ───────────────────────────── */
 export const resolveStorefrontDomain = asyncHandler(async (req, res) => {
   const domainQuery = (req.query.domain || "").toLowerCase().trim();
@@ -48,10 +188,8 @@ export const resolveStorefrontDomain = asyncHandler(async (req, res) => {
     return sendError(res, "Domain query parameter is required", 400);
   }
 
-  // Clean domain string: strip port if present
   const domain = domainQuery.split(":")[0];
 
-  // Search by custom domain
   let vendor = await Vendor.findOne({
     "storefrontSettings.customDomain": domain,
     isActive: true,
@@ -59,7 +197,6 @@ export const resolveStorefrontDomain = asyncHandler(async (req, res) => {
     "businessName handle subscriptionPlan businessType storefrontSettings phone socials"
   );
 
-  // If not found by customDomain, check if query matched a handle directly (for subdomain lookup fallback)
   if (!vendor) {
     vendor = await Vendor.findOne({
       handle: domain,
@@ -76,8 +213,11 @@ export const resolveStorefrontDomain = asyncHandler(async (req, res) => {
   const plan = (vendor.subscriptionPlan || "free").toLowerCase();
   const isCustomDomainMatch = vendor.storefrontSettings?.customDomain === domain;
 
-  // If matched via custom domain, verify tier eligibility: only atelier and maison can use custom domains
   if (isCustomDomainMatch) {
+    if (vendor.storefrontSettings?.customDomainStatus !== "active") {
+      return sendError(res, "Custom domain is not verified and active", 403);
+    }
+
     const hasCustomDomainPrivilege = ["atelier", "maison"].includes(plan);
     if (!hasCustomDomainPrivilege) {
       return sendError(
@@ -108,8 +248,6 @@ export const resolveStorefrontDomain = asyncHandler(async (req, res) => {
 /* ── GET /api/storefront/:handle ────────────────────────────────── */
 export const getVendorStorefront = asyncHandler(async (req, res) => {
   const { handle } = req.params;
-  const { preview } = req.query;
-  const isPreview = preview === "true";
 
   const vendor = await Vendor.findOne({
     handle: handle.toLowerCase(),
@@ -122,22 +260,23 @@ export const getVendorStorefront = asyncHandler(async (req, res) => {
     return sendError(res, "Store not found", 404);
   }
 
+  const isPreview = isAuthenticatedOwnerPreview(req, vendor);
   const { activeProductCount, isEligible, isPublished, canBeLive } =
     await checkStorefrontEligibility(vendor);
 
-  // If public visitor (not authenticated dashboard preview) and store is not published or eligible, return 404
   if (!isPreview && !canBeLive) {
     return sendError(res, "Store not found or not yet published", 404);
   }
 
   const vendorObj = vendor.toObject();
+  const now = new Date();
 
-  // Find active discount marked for announcement banner
   const activeCampaign = (vendorObj.discounts || []).find(
     (d) =>
       d.isActive &&
       d.showInAnnouncementBar &&
-      (!d.endDate || new Date(d.endDate) > new Date())
+      (!d.startDate || new Date(d.startDate) <= now) &&
+      (!d.endDate || new Date(d.endDate) > now)
   );
 
   vendorObj.activeCampaign = activeCampaign
@@ -149,14 +288,11 @@ export const getVendorStorefront = asyncHandler(async (req, res) => {
       }
     : null;
 
-  // Don't leak private full discount list in public endpoint
   delete vendorObj.discounts;
 
-  // Provide payout capability flag (whether Paystack online payments are verified)
   vendorObj.hasOnlinePayment = Boolean(vendorObj.payoutAccount?.isVerified);
   delete vendorObj.payoutAccount;
 
-  // Add activation & tier metadata
   const plan = (vendorObj.subscriptionPlan || "free").toLowerCase();
   const isSinglePage = ["free", "stitch"].includes(plan);
 
@@ -164,6 +300,7 @@ export const getVendorStorefront = asyncHandler(async (req, res) => {
   vendorObj.isEligible = isEligible;
   vendorObj.activeProductCount = activeProductCount;
   vendorObj.isSinglePage = isSinglePage;
+  vendorObj.isPreviewMode = isPreview && !canBeLive;
   vendorObj.tierCapabilities = {
     plan,
     isSinglePage,
@@ -179,7 +316,12 @@ export const getVendorStorefront = asyncHandler(async (req, res) => {
 /* ── GET /api/storefront/:handle/products ───────────────────────── */
 export const getStorefrontProducts = asyncHandler(async (req, res) => {
   const { handle } = req.params;
-  const { page = 1, limit = 20, category, preview } = req.query;
+  const { category } = req.query;
+  const { page, limit, skip } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 100,
+  });
 
   const vendor = await Vendor.findOne({
     handle: handle.toLowerCase(),
@@ -190,7 +332,8 @@ export const getStorefrontProducts = asyncHandler(async (req, res) => {
     return sendError(res, "Store not found", 404);
   }
 
-  if (preview !== "true") {
+  const isPreview = isAuthenticatedOwnerPreview(req, vendor);
+  if (!isPreview) {
     const { canBeLive } = await checkStorefrontEligibility(vendor);
     if (!canBeLive) {
       return sendError(res, "Store not found or not yet published", 404);
@@ -199,51 +342,33 @@ export const getStorefrontProducts = asyncHandler(async (req, res) => {
 
   const filter = {
     vendor: vendor._id,
-    status: "active", // Public storefront shows only active (in-stock) products
+    status: "active",
   };
   if (category) filter.category = category;
-
-  const skip = (Number(page) - 1) * Number(limit);
 
   const [products, total] = await Promise.all([
     Product.find(filter)
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(Number(limit))
-      .select("name description category images hasVariants variantOptions variants basePrice status fulfillmentType leadTimeDays createdAt updatedAt")
+      .limit(limit)
+      .select(
+        "name description category images hasVariants variantOptions variants basePrice status fulfillmentType leadTimeDays createdAt updatedAt"
+      )
       .lean(),
     Product.countDocuments(filter),
   ]);
 
-  const sanitizedProducts = products.map((product) => {
-    const { lowStockThreshold, vendor: _v, __v, ...rest } = product;
-    return {
-      ...rest,
-      variants: Array.isArray(rest.variants)
-        ? rest.variants.map(({ sold, ...vRest }) => vRest)
-        : [],
-    };
-  });
-
-  const totalPages = Math.ceil(total / Number(limit));
+  const sanitizedProducts = products.map(sanitizePublicProduct);
 
   return sendSuccess(res, {
     products: sanitizedProducts,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages,
-      hasNextPage: Number(page) < totalPages,
-      hasPrevPage: Number(page) > 1,
-    },
+    pagination: buildPaginationMeta(total, page, limit),
   });
 });
 
 /* ── GET /api/storefront/:handle/products/:productId ────────────── */
 export const getStorefrontProduct = asyncHandler(async (req, res) => {
   const { handle, productId } = req.params;
-  const { preview } = req.query;
 
   const vendor = await Vendor.findOne({
     handle: handle.toLowerCase(),
@@ -254,7 +379,8 @@ export const getStorefrontProduct = asyncHandler(async (req, res) => {
     return sendError(res, "Store not found", 404);
   }
 
-  if (preview !== "true") {
+  const isPreview = isAuthenticatedOwnerPreview(req, vendor);
+  if (!isPreview) {
     const { canBeLive } = await checkStorefrontEligibility(vendor);
     if (!canBeLive) {
       return sendError(res, "Store not found or not yet published", 404);
@@ -266,23 +392,17 @@ export const getStorefrontProduct = asyncHandler(async (req, res) => {
     vendor: vendor._id,
     status: "active",
   })
-    .select("name description category images hasVariants variantOptions variants basePrice status fulfillmentType leadTimeDays createdAt updatedAt")
+    .select(
+      "name description category images hasVariants variantOptions variants basePrice status fulfillmentType leadTimeDays createdAt updatedAt"
+    )
     .lean();
 
   if (!product) {
     return sendError(res, "Product not found or unavailable", 404);
   }
 
-  // Sanitize internal fields from product and variants (strip internal sold metrics)
-  const { lowStockThreshold, vendor: _v, __v, ...sanitizedProduct } = product;
-  if (Array.isArray(sanitizedProduct.variants)) {
-    sanitizedProduct.variants = sanitizedProduct.variants.map(
-      ({ sold, ...vRest }) => vRest
-    );
-  }
-
   return sendSuccess(res, {
-    product: sanitizedProduct,
+    product: sanitizePublicProduct(product),
     vendor: {
       businessName: vendor.businessName,
       whatsapp: vendor.socials?.whatsapp || vendor.phone,
@@ -292,6 +412,61 @@ export const getStorefrontProduct = asyncHandler(async (req, res) => {
       deliveryRates: vendor.storefrontSettings?.deliveryRates || [],
       businessType: vendor.businessType,
     },
+  });
+});
+
+/* ── POST /api/storefront/:handle/validate-cart ─────────────────── */
+export const validateStorefrontCart = asyncHandler(async (req, res) => {
+  const { handle } = req.params;
+  const { items = [], couponCode = "" } = req.body;
+
+  const vendor = await Vendor.findOne({
+    handle: handle.toLowerCase(),
+    isActive: true,
+  }).select("_id businessType storefrontSettings phone socials discounts");
+
+  if (!vendor) return sendError(res, "Store not found", 404);
+  const { canBeLive } = await checkStorefrontEligibility(vendor);
+  if (!canBeLive) return sendError(res, "Store not found or not yet published", 404);
+
+  const normalizedItems = await normalizeOrderItems(items, vendor._id, {
+    allowCustomPricing: false,
+    allowCustomItems: false,
+    requireActiveProduct: true,
+    checkStock: true,
+  });
+
+  if (normalizedItems.error) {
+    return sendError(res, normalizedItems.error, 400);
+  }
+
+  const subtotal = roundNaira(
+    normalizedItems.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  );
+
+  const couponEval = evaluateCoupon(vendor, couponCode, subtotal);
+  if (couponEval.error) {
+    return sendSuccess(res, {
+      items: normalizedItems,
+      subtotal,
+      couponValid: false,
+      couponError: couponEval.error,
+      discountAmount: 0,
+    });
+  }
+
+  return sendSuccess(res, {
+    items: normalizedItems,
+    subtotal,
+    couponValid: Boolean(couponEval.coupon),
+    discountAmount: couponEval.discountAmount,
+    coupon: couponEval.coupon
+      ? {
+          code: couponEval.coupon.code,
+          type: couponEval.coupon.type,
+          value: couponEval.coupon.value,
+        }
+      : null,
   });
 });
 
@@ -307,53 +482,32 @@ export const validateCoupon = asyncHandler(async (req, res) => {
   const vendor = await Vendor.findOne({
     handle: handle.toLowerCase(),
     isActive: true,
-  }).select("discounts");
+  }).select("_id businessType storefrontSettings phone socials discounts");
 
   if (!vendor) {
     return sendError(res, "Store not found", 404);
   }
 
-  const cleanCode = code.trim().toUpperCase();
-  const coupon = (vendor.discounts || []).find(
-    (d) => d.code === cleanCode && d.isActive
-  );
-
-  if (!coupon) {
-    return sendError(res, "Invalid or inactive coupon code", 404);
+  const { canBeLive } = await checkStorefrontEligibility(vendor);
+  if (!canBeLive) {
+    return sendError(res, "Store not found or not yet published", 404);
   }
 
-  if (coupon.endDate && new Date(coupon.endDate) < new Date()) {
-    return sendError(res, "This coupon code has expired", 400);
-  }
+  const orderSubtotal = roundNaira(Math.max(0, Number(subtotal) || 0));
+  const evaluation = evaluateCoupon(vendor, code, orderSubtotal);
 
-  if (coupon.maxUses && coupon.usedCount >= coupon.maxUses) {
-    return sendError(res, "This coupon code has reached its usage limit", 400);
-  }
-
-  const orderSubtotal = Number(subtotal) || 0;
-  if (coupon.minOrderAmount && orderSubtotal < coupon.minOrderAmount) {
-    return sendError(
-      res,
-      `Minimum order amount of ₦${coupon.minOrderAmount.toLocaleString("en-NG")} required for this coupon`,
-      400
-    );
-  }
-
-  let discountAmount = 0;
-  if (coupon.type === "percentage") {
-    discountAmount = Math.round((orderSubtotal * coupon.value) / 100);
-  } else {
-    discountAmount = Math.min(coupon.value, orderSubtotal);
+  if (evaluation.error) {
+    return sendError(res, evaluation.error, evaluation.status || 400);
   }
 
   return sendSuccess(
     res,
     {
-      code: coupon.code,
-      type: coupon.type,
-      value: coupon.value,
-      discountAmount,
-      newSubtotal: Math.max(0, orderSubtotal - discountAmount),
+      code: evaluation.coupon.code,
+      type: evaluation.coupon.type,
+      value: evaluation.coupon.value,
+      discountAmount: evaluation.discountAmount,
+      newSubtotal: roundNaira(Math.max(0, orderSubtotal - evaluation.discountAmount)),
     },
     "Coupon applied successfully"
   );
@@ -370,65 +524,125 @@ export const initializeStorefrontPaystack = asyncHandler(async (req, res) => {
     deliveryFee = 0,
     items = [],
     couponCode = "",
-    notes = "",
   } = req.body;
 
   const vendor = await Vendor.findOne({ handle: handle.toLowerCase(), isActive: true });
   if (!vendor) return sendError(res, "Store not found", 404);
 
-  // Validate items
-  const normalizedItems = await normalizeOrderItems(items, vendor._id);
+  const { canBeLive } = await checkStorefrontEligibility(vendor);
+  if (!canBeLive) return sendError(res, "Store not found or not yet published", 404);
+
+  // Strictly enforce server-side catalog pricing and active status
+  const normalizedItems = await normalizeOrderItems(items, vendor._id, {
+    allowCustomPricing: false,
+    allowCustomItems: false,
+    requireActiveProduct: true,
+    checkStock: true,
+  });
   if (normalizedItems.error) return sendError(res, normalizedItems.error, 400);
 
-  const subtotal = normalizedItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const subtotal = roundNaira(
+    normalizedItems.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  );
 
-  // Compute discount
-  let discountAmount = 0;
-  if (couponCode) {
-    const cleanCode = couponCode.trim().toUpperCase();
-    const coupon = (vendor.discounts || []).find((d) => d.code === cleanCode && d.isActive);
-    if (coupon) {
-      if (coupon.type === "percentage") {
-        discountAmount = Math.round((subtotal * coupon.value) / 100);
-      } else {
-        discountAmount = Math.min(coupon.value, subtotal);
-      }
-    }
+  // Validate coupon strictly (including startDate, endDate, maxUses, minOrderAmount)
+  const couponEval = evaluateCoupon(vendor, couponCode, subtotal);
+  if (couponEval.error) {
+    return sendError(res, couponEval.error, couponEval.status || 400);
   }
 
-  const deliveryFeeNum = Math.max(0, Number(deliveryFee) || 0);
-  const totalAmount = Math.max(0, subtotal - discountAmount + deliveryFeeNum);
-  const amountInKobo = Math.round(totalAmount * 100);
+  const deliveryFeeNum = resolveDeliveryFee(vendor, deliveryFee, deliveryAddress);
+  const totalAmount = roundNaira(Math.max(0, subtotal - couponEval.discountAmount + deliveryFeeNum));
+  const amountInKobo = toKobo(totalAmount);
 
   if (amountInKobo <= 0) {
     return sendError(res, "Order total must be greater than zero", 400);
   }
 
   const reference = `VEN_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
-  const cleanPhoneDigits = customerPhone ? customerPhone.replace(/\D/g, "") : Date.now().toString();
-  const email = (customerEmail && customerEmail.trim()) || `customer_${cleanPhoneDigits}@tryvendra.ng`;
+  const cleanPhoneDigits = customerPhone ? String(customerPhone).replace(/\D/g, "") : Date.now().toString();
+  const email = (customerEmail && String(customerEmail).trim()) || `customer_${cleanPhoneDigits}@tryvendra.ng`;
 
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
-  const callbackUrl = `${frontendUrl}/store/${handle}/checkout?paystack_ref=${reference}`;
+  const frontendUrl = getPrimaryFrontendUrl();
+  const callbackUrl = `${frontendUrl}/store/${encodeURIComponent(handle)}/checkout?paystack_ref=${encodeURIComponent(reference)}`;
 
-  const paystackData = await initializeTransaction({
+  const payload = {
     email,
     amount: amountInKobo,
     reference,
     callback_url: callbackUrl,
     metadata: {
+      kind: "storefront_order",
+      vendorId: vendor._id.toString(),
+      storeHandle: vendor.handle,
+      expectedAmountKobo: amountInKobo,
       custom_fields: [
-        { display_name: "Customer Name", variable_name: "customer_name", value: customerName },
-        { display_name: "Store Handle", variable_name: "store_handle", value: handle },
+        { display_name: "Customer Name", variable_name: "customer_name", value: customerName || "Customer" },
+        { display_name: "Store Handle", variable_name: "store_handle", value: vendor.handle },
       ],
     },
-  });
+  };
+
+  // Route directly to vendor's Paystack subaccount when verified
+  if (vendor.payoutAccount?.paystackSubaccountCode) {
+    payload.subaccount = vendor.payoutAccount.paystackSubaccountCode;
+    payload.bearer = "subaccount";
+  }
+
+  let paystackData;
+  try {
+    paystackData = await initializeTransaction(payload);
+  } catch (paystackErr) {
+    const isSubaccountErr =
+      Boolean(payload.subaccount) &&
+      (paystackErr.message?.toLowerCase().includes("subaccount") ||
+        paystackErr.paystackCode === "invalid_params" ||
+        paystackErr.statusCode === 404 ||
+        paystackErr.statusCode === 400);
+
+    if (isSubaccountErr) {
+      let healedSubaccount = null;
+      if (vendor.payoutAccount?.accountNumber && vendor.payoutAccount?.bankCode) {
+        try {
+          const newSub = await createSubaccount({
+            businessName: `${vendor.businessName} (${vendor.payoutAccount.accountName || "Merchant"})`,
+            settlementBank: vendor.payoutAccount.bankCode.trim(),
+            accountNumber: vendor.payoutAccount.accountNumber.trim(),
+            percentageCharge: 0,
+          });
+          if (newSub?.subaccount_code) {
+            healedSubaccount = newSub.subaccount_code;
+            await Vendor.findByIdAndUpdate(vendor._id, {
+              "payoutAccount.paystackSubaccountCode": healedSubaccount,
+            });
+          }
+        } catch (healErr) {
+          console.error("[Storefront Paystack] Subaccount healing failed:", healErr.message);
+        }
+      }
+
+      if (healedSubaccount) {
+        payload.subaccount = healedSubaccount;
+        payload.bearer = "subaccount";
+        paystackData = await initializeTransaction(payload);
+      } else {
+        delete payload.subaccount;
+        delete payload.bearer;
+        paystackData = await initializeTransaction(payload);
+      }
+    } else {
+      throw paystackErr;
+    }
+  }
 
   return sendSuccess(res, {
     ...paystackData,
     reference,
     amount: totalAmount,
     amountInKobo,
+    subtotal,
+    discountAmount: couponEval.discountAmount,
+    deliveryFee: deliveryFeeNum,
   });
 });
 
@@ -451,9 +665,111 @@ export const createStorefrontOrder = asyncHandler(async (req, res) => {
   const vendor = await Vendor.findOne({ handle: handle.toLowerCase(), isActive: true });
   if (!vendor) return sendError(res, "Store not found", 404);
 
+  const { canBeLive } = await checkStorefrontEligibility(vendor);
+  if (!canBeLive) return sendError(res, "Store not found or not yet published", 404);
+
   const vendorId = vendor._id;
 
-  // 1. Find or create/update customer record with delivery address
+  // 1. Validate and normalize cart items STRICTLY from server catalog prices
+  const normalizedItems = await normalizeOrderItems(items, vendorId, {
+    allowCustomPricing: false,
+    allowCustomItems: false,
+    requireActiveProduct: true,
+    checkStock: true,
+  });
+  if (normalizedItems.error) return sendError(res, normalizedItems.error, 400);
+
+  const subtotal = roundNaira(
+    normalizedItems.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  );
+
+  // 2. Validate Coupon (do not increment usedCount until payment & order succeed)
+  const couponEval = evaluateCoupon(vendor, couponCode, subtotal);
+  if (couponEval.error) {
+    return sendError(res, couponEval.error, couponEval.status || 400);
+  }
+  const discountAmount = couponEval.discountAmount;
+  const discountSnapshot = couponEval.snapshot;
+
+  const deliveryFeeNum = resolveDeliveryFee(vendor, deliveryFee, deliveryAddress);
+  const totalAmount = roundNaira(Math.max(0, subtotal - discountAmount + deliveryFeeNum));
+  const expectedAmountKobo = toKobo(totalAmount);
+
+  // 3. Strictly verify Paystack payment if paymentMethod === "paystack"
+  let depositPaid = 0;
+  let orderStatus = "pending";
+  let claimedPaystackRef = null;
+
+  if (paymentMethod === "paystack") {
+    if (!paymentReference || !String(paymentReference).trim()) {
+      return sendError(res, "Payment reference is required for Paystack checkout", 400);
+    }
+
+    const verification = await verifyTransaction(paymentReference);
+    if (!verification || verification.status !== "success") {
+      return sendError(res, "Paystack payment verification failed", 400);
+    }
+
+    const currency = String(verification.currency || "NGN").toUpperCase();
+    if (currency !== "NGN") {
+      return sendError(res, `Unsupported payment currency: ${currency}`, 400);
+    }
+
+    const paidKobo = Math.round(Number(verification.amount) || 0);
+    if (paidKobo < expectedAmountKobo) {
+      return sendError(
+        res,
+        "Verified payment amount does not cover the order total",
+        400
+      );
+    }
+
+    const metaVendorId = verification.metadata?.vendorId;
+    const metaHandle = verification.metadata?.storeHandle;
+    if (
+      (metaVendorId && metaVendorId.toString() !== vendorId.toString()) ||
+      (metaHandle && metaHandle.toLowerCase() !== vendor.handle.toLowerCase())
+    ) {
+      return sendError(res, "Payment reference does not belong to this store", 403);
+    }
+
+    const claim = await claimPaymentReference({
+      reference: verification.reference,
+      kind: "storefront_order",
+      vendorId,
+      amountKobo: paidKobo,
+      currency,
+      channel: verification.channel || "card",
+    });
+
+    if (!claim.claimed) {
+      const existingOrder = await Order.findOne({
+        vendor: vendorId,
+        paymentReference: verification.reference,
+      });
+      if (existingOrder) {
+        return sendSuccess(
+          res,
+          {
+            orderId: existingOrder._id,
+            totalAmount: existingOrder.totalAmount,
+            depositPaid: existingOrder.depositPaid,
+            paymentMethod: existingOrder.paymentMethod,
+            status: existingOrder.status,
+          },
+          "Order already confirmed for this payment reference",
+          200
+        );
+      }
+      return sendError(res, "This payment reference has already been used", 409);
+    }
+
+    claimedPaystackRef = verification.reference;
+    depositPaid = totalAmount;
+    orderStatus = "confirmed";
+  }
+
+  // 4. Find or create Customer (never overwrite existing CRM customer's name/address from unauthenticated storefront)
   let customer = await Customer.findOne({ vendor: vendorId, phone: customerPhone });
   if (!customer) {
     customer = await Customer.create({
@@ -467,118 +783,77 @@ export const createStorefrontOrder = asyncHandler(async (req, res) => {
         state: deliveryAddress.state || "",
       },
     });
-  } else {
-    let updated = false;
-    if (customerName && customer.name !== customerName) {
-      customer.name = customerName;
-      updated = true;
-    }
-    if (customerEmail && !customer.email) {
-      customer.email = customerEmail;
-      updated = true;
-    }
-    if (deliveryAddress?.street || deliveryAddress?.city || deliveryAddress?.state) {
-      customer.deliveryAddress = {
-        street: deliveryAddress.street || customer.deliveryAddress?.street || "",
-        city: deliveryAddress.city || customer.deliveryAddress?.city || "",
-        state: deliveryAddress.state || customer.deliveryAddress?.state || "",
-      };
-      updated = true;
-    }
-    if (updated) await customer.save();
-  }
-
-  // 2. Validate and normalize cart items
-  const normalizedItems = await normalizeOrderItems(items, vendorId);
-  if (normalizedItems.error) return sendError(res, normalizedItems.error, 400);
-
-  const subtotal = normalizedItems.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  );
-
-  // 3. Process Discount / Coupon if provided
-  let discountSnapshot = { code: "", amount: 0, percentage: 0 };
-  let discountAmount = 0;
-  if (couponCode) {
-    const cleanCode = couponCode.trim().toUpperCase();
-    const coupon = (vendor.discounts || []).find(
-      (d) => d.code === cleanCode && d.isActive
-    );
-
-    if (coupon) {
-      const isValidDate = !coupon.endDate || new Date(coupon.endDate) > new Date();
-      const isUnderUsageLimit = !coupon.maxUses || coupon.usedCount < coupon.maxUses;
-      const meetsMinAmount = !coupon.minOrderAmount || subtotal >= coupon.minOrderAmount;
-
-      if (isValidDate && isUnderUsageLimit && meetsMinAmount) {
-        if (coupon.type === "percentage") {
-          discountAmount = Math.round((subtotal * coupon.value) / 100);
-          discountSnapshot = { code: coupon.code, amount: discountAmount, percentage: coupon.value };
-        } else {
-          discountAmount = Math.min(coupon.value, subtotal);
-          discountSnapshot = { code: coupon.code, amount: discountAmount, percentage: 0 };
-        }
-        coupon.usedCount = (coupon.usedCount || 0) + 1;
-        await vendor.save();
-      }
-    }
-  }
-
-  const deliveryFeeNum = Math.max(0, Number(deliveryFee) || 0);
-  const totalAmount = Math.max(0, subtotal - discountAmount + deliveryFeeNum);
-
-  // 4. Verify Paystack payment if paymentMethod is paystack and reference is supplied
-  let depositPaid = 0;
-  let orderStatus = "pending";
-
-  if (paymentMethod === "paystack" && paymentReference) {
-    try {
-      const verification = await verifyTransaction(paymentReference);
-      if (verification && verification.status === "success") {
-        depositPaid = totalAmount;
-        orderStatus = "confirmed";
-      }
-    } catch (paystackErr) {
-      console.warn("[Paystack Verification Warning]", paystackErr.message);
-    }
   }
 
   // 5. Create Order
-  const order = await Order.create({
-    vendor: vendorId,
-    customer: customer._id,
-    customerSnapshot: { name: customerName, phone: customerPhone, email: customerEmail },
-    deliveryAddress: {
-      street: deliveryAddress.street || "",
-      city: deliveryAddress.city || "",
-      state: deliveryAddress.state || "",
-    },
-    deliveryFee: deliveryFeeNum,
-    items: normalizedItems,
-    totalAmount,
-    depositPaid,
-    paymentMethod,
-    paymentReference: paymentReference || "",
-    discount: discountSnapshot,
-    status: orderStatus,
-    notes,
-    source: "storefront",
-  });
-
-  // Atomically reserve inventory to prevent overselling on the storefront
+  let order;
   try {
-    await depleteInventory(order);
-    order.stockDepleted = true;
-    await order.save();
-  } catch (stockErr) {
-    // If inventory depletion fails (e.g. stock exhausted by concurrent checkout), delete unconfirmed order
-    await Order.findByIdAndDelete(order._id);
-    return sendError(
-      res,
-      stockErr.message || "One or more items in your cart are no longer available in the requested quantity",
-      400
-    );
+    order = await Order.create({
+      vendor: vendorId,
+      customer: customer._id,
+      customerSnapshot: { name: customerName, phone: customerPhone, email: customerEmail },
+      deliveryAddress: {
+        street: deliveryAddress.street || "",
+        city: deliveryAddress.city || "",
+        state: deliveryAddress.state || "",
+      },
+      deliveryFee: deliveryFeeNum,
+      items: normalizedItems,
+      totalAmount,
+      depositPaid,
+      paymentMethod,
+      paymentReference: claimedPaystackRef || "",
+      discount: discountSnapshot,
+      status: orderStatus,
+      stockDepleted: false,
+      notes,
+      source: "storefront",
+    });
+
+    // 6. Deplete inventory ONLY when payment/order is confirmed (Paystack verified).
+    // Pending WhatsApp / bank transfer / cash orders deplete stock once vendor confirms/marks paid.
+    if (orderStatus === "confirmed") {
+      try {
+        await depleteInventory(order);
+        order.stockDepleted = true;
+        await order.save();
+      } catch (stockErr) {
+        await Order.findByIdAndDelete(order._id);
+        if (claimedPaystackRef) await releasePaymentClaim(claimedPaystackRef);
+        return sendError(
+          res,
+          stockErr.message ||
+            "One or more items in your cart are no longer available in the requested quantity",
+          400
+        );
+      }
+    }
+
+    // 7. Atomically increment coupon usedCount if a coupon was applied
+    if (couponEval.coupon) {
+      const couponFilter = {
+        _id: vendorId,
+        discounts: {
+          $elemMatch: {
+            code: couponEval.coupon.code,
+            isActive: true,
+            ...(couponEval.coupon.maxUses
+              ? { usedCount: { $lt: couponEval.coupon.maxUses } }
+              : {}),
+          },
+        },
+      };
+      await Vendor.updateOne(couponFilter, {
+        $inc: { "discounts.$.usedCount": 1 },
+      });
+    }
+
+    if (claimedPaystackRef) {
+      await markPaymentClaimSucceeded(claimedPaystackRef);
+    }
+  } catch (err) {
+    if (claimedPaystackRef) await releasePaymentClaim(claimedPaystackRef);
+    throw err;
   }
 
   const addressSummary = deliveryAddress.street
@@ -590,62 +865,54 @@ export const createStorefrontOrder = asyncHandler(async (req, res) => {
     message: `Order #${order._id.toString().slice(-6).toUpperCase()} received from ${customerName} via Storefront (Total: ₦${totalAmount.toLocaleString("en-NG")})${addressSummary}.`,
     type: "order_status",
     actionUrl: `/dashboard/orders/${order._id}`,
-  });
+  }).catch(() => {});
 
-  // 6. Send instant email notification to vendor
-  try {
-    if (vendor.email) {
-      sendNewOrderNotificationEmail(vendor.email, {
-        vendorName: vendor.businessName || vendor.name || "Vendor",
-        orderId: order._id.toString(),
-        orderNumber: order._id.toString().slice(-6).toUpperCase(),
-        customerName,
-        customerPhone,
-        customerEmail,
-        deliveryAddress: order.deliveryAddress,
-        deliveryFee: deliveryFeeNum,
-        items: normalizedItems,
-        subtotal,
-        discountAmount,
-        totalAmount,
-        depositPaid,
-        balanceOwed: Math.max(0, totalAmount - depositPaid),
-        paymentMethod,
-        paymentReference,
-        status: order.status,
-        notes,
-        source: "storefront",
-        isStorefront: true,
-      }).catch((emailErr) => {
-        console.error("❌ [Storefront Vendor Email Error]:", emailErr.message);
-      });
-    }
-  } catch (err) {
-    console.error("❌ [Storefront Email Dispatch Error]:", err.message);
+  // 8. Send instant email notification to vendor
+  if (vendor.email) {
+    sendNewOrderNotificationEmail(vendor.email, {
+      vendorName: vendor.businessName || vendor.name || "Vendor",
+      orderId: order._id.toString(),
+      orderNumber: order._id.toString().slice(-6).toUpperCase(),
+      customerName,
+      customerPhone,
+      customerEmail,
+      deliveryAddress: order.deliveryAddress,
+      deliveryFee: deliveryFeeNum,
+      items: normalizedItems,
+      subtotal,
+      discountAmount,
+      totalAmount,
+      depositPaid,
+      balanceOwed: roundNaira(Math.max(0, totalAmount - depositPaid)),
+      paymentMethod,
+      paymentReference: claimedPaystackRef || "",
+      status: order.status,
+      notes,
+      source: "storefront",
+      isStorefront: true,
+    }).catch((emailErr) => {
+      console.error("❌ [Storefront Vendor Email Error]:", emailErr.message);
+    });
   }
 
-  // 7. Send customer order confirmation receipt if valid email was provided
-  try {
-    if (customerEmail && customerEmail.includes("@") && !customerEmail.endsWith("@tryvendra.ng")) {
-      sendCustomerOrderConfirmationEmail(customerEmail, {
-        storeName: vendor.businessName || "Boutique",
-        vendorPhone: vendor.phone || vendor.socials?.whatsapp || "",
-        orderNumber: order._id.toString().slice(-6).toUpperCase(),
-        customerName,
-        deliveryAddress: order.deliveryAddress,
-        deliveryFee: deliveryFeeNum,
-        items: normalizedItems,
-        totalAmount,
-        depositPaid,
-        balanceOwed: Math.max(0, totalAmount - depositPaid),
-        paymentMethod,
-        status: order.status,
-      }).catch((custEmailErr) => {
-        console.error("❌ [Customer Order Email Error]:", custEmailErr.message);
-      });
-    }
-  } catch (err) {
-    console.error("❌ [Customer Order Email Dispatch Error]:", err.message);
+  // 9. Send customer order confirmation receipt if valid email was provided
+  if (customerEmail && customerEmail.includes("@") && !customerEmail.endsWith("@tryvendra.ng")) {
+    sendCustomerOrderConfirmationEmail(customerEmail, {
+      storeName: vendor.businessName || "Boutique",
+      vendorPhone: vendor.phone || vendor.socials?.whatsapp || "",
+      orderNumber: order._id.toString().slice(-6).toUpperCase(),
+      customerName,
+      deliveryAddress: order.deliveryAddress,
+      deliveryFee: deliveryFeeNum,
+      items: normalizedItems,
+      totalAmount,
+      depositPaid,
+      balanceOwed: roundNaira(Math.max(0, totalAmount - depositPaid)),
+      paymentMethod,
+      status: order.status,
+    }).catch((custEmailErr) => {
+      console.error("❌ [Customer Order Email Error]:", custEmailErr.message);
+    });
   }
 
   return sendSuccess(
@@ -708,9 +975,13 @@ export const createStorefrontCustomRequest = asyncHandler(async (req, res) => {
   const vendor = await Vendor.findOne({ handle: handle.toLowerCase(), isActive: true });
   if (!vendor) return sendError(res, "Store not found", 404);
 
+  const { canBeLive } = await checkStorefrontEligibility(vendor);
+  if (!canBeLive) return sendError(res, "Store not found or not yet published", 404);
+
   const vendorId = vendor._id;
   const parsedMeasurements = normalizeMeasurements(measurements);
 
+  // Never overwrite existing CRM customer PII or copy stored measurements onto an unauthenticated request
   let customer = await Customer.findOne({ vendor: vendorId, phone: customerPhone });
   if (!customer) {
     customer = await Customer.create({
@@ -720,29 +991,9 @@ export const createStorefrontCustomRequest = asyncHandler(async (req, res) => {
       email: customerEmail,
       measurements: parsedMeasurements,
     });
-  } else {
-    if (customerName) customer.name = customerName;
-    if (customerEmail) customer.email = customerEmail;
-    if (Object.keys(parsedMeasurements).length > 0) {
-      if (!customer.measurements) customer.measurements = new Map();
-      for (const [k, v] of Object.entries(parsedMeasurements)) {
-        if (typeof customer.measurements.set === "function") {
-          customer.measurements.set(k, String(v));
-        } else {
-          customer.measurements[k] = String(v);
-        }
-      }
-    }
-    await customer.save();
   }
 
-  // Upload reference images if any (with automatic rollback on partial failure)
   const referenceImages = await uploadMultipleImages(req.files || []);
-
-  let finalMeasurements = parsedMeasurements;
-  if (Object.keys(finalMeasurements).length === 0 && customer.measurements) {
-    finalMeasurements = normalizeMeasurements(customer.measurements);
-  }
 
   const customRequest = await CustomRequest.create({
     vendor: vendorId,
@@ -756,19 +1007,18 @@ export const createStorefrontCustomRequest = asyncHandler(async (req, res) => {
     description,
     category,
     referenceImages,
-    measurements: finalMeasurements,
+    measurements: parsedMeasurements,
     source: "storefront",
     notes,
     status: "inquiry",
   });
-
 
   await createNotification(vendorId, {
     title: "New Bespoke Inquiry",
     message: `Customer ${customerName} submitted a bespoke inquiry: "${title}".`,
     type: "storefront_enquiry",
     actionUrl: `/dashboard/demands/${customRequest._id}`,
-  });
+  }).catch(() => {});
 
   const reqObj = customRequest.toObject({ flattenMaps: true });
   const quoteLink = buildCustomRequestWhatsAppLink(vendor, reqObj, "quote");
@@ -780,4 +1030,3 @@ export const createStorefrontCustomRequest = asyncHandler(async (req, res) => {
     201
   );
 });
-

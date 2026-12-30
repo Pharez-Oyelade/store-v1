@@ -4,7 +4,8 @@ import { Switch } from "@/components/ui/switch";
 import { Title } from "@/components/ui/Title";
 import { formatCurrency } from "@/lib/utils";
 import { cn } from "@/lib/utils";
-import { Check, X } from "lucide-react";
+import { Check } from "lucide-react";
+import Link from "next/link";
 import React, { useState } from "react";
 
 const Plans = [
@@ -44,13 +45,14 @@ const Plans = [
   },
 ];
 
-const page = () => {
+const PricingPage = () => {
   const [isAnnual, setIsAnnual] = useState(false);
 
   return (
     <section className="px-4 md:px-15 py-15 md:py-20">
       <div className="flex flex-col gap-5 justify-center items-center text-center">
         <Title
+          as="h1"
           eyebrowTitle="Pricing plans"
           headingStart="Pick your"
           headingSpan="level."
@@ -129,7 +131,12 @@ const page = () => {
                         <sub className="text-sm">/mo</sub>
                       </span>
                       {isAnnual && (
-                        <div className="text-sm text-accent-800">
+                        <div
+                          className={cn(
+                            "text-sm mt-1 font-medium",
+                            plan.isPopular ? "text-amber-300" : "text-accent-800",
+                          )}
+                        >
                           ≈ {formatCurrency(plan.yearlyPrice * 12)} billed
                           annually
                         </div>
@@ -143,19 +150,21 @@ const page = () => {
             </div>
 
             {/* CTA */}
-            <a
-              href="/register"
+            <Link
+              href={plan.monthlyPrice ? "/register" : "/contact"}
               className={cn(
                 "block text-center border py-3 w-full px-5 hover:bg-accent-500 hover:border-accent-500 hover:text-white font-medium transition-colors",
-                plan.isPopular ? "border-accent-400 text-accent-500" : "",
+                plan.isPopular
+                  ? "border-amber-400 text-amber-300"
+                  : "border-gray-300 text-gray-900",
               )}
             >
               {plan.tier === "01"
                 ? "START 14-DAY FREE TRIAL"
                 : plan.monthlyPrice
                   ? "START FREE TRIAL"
-                  : "BOOK A CALL"}
-            </a>
+                  : "CONTACT SALES"}
+            </Link>
 
             {/* PRICING OPTION DETAILS */}
             <div className="border-t border-t-gray-400 mt-10 py-3">
@@ -372,7 +381,7 @@ const page = () => {
 
             {/* popular tag */}
             {plan.isPopular && (
-              <div className="absolute top-0 right-0 bg-accent-600 px-3 uppercase">
+              <div className="absolute top-0 right-0 bg-accent-600 px-3 py-0.5 text-xs font-semibold text-white uppercase">
                 Most Popular
               </div>
             )}
@@ -383,4 +392,4 @@ const page = () => {
   );
 };
 
-export default page;
+export default PricingPage;

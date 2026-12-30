@@ -12,7 +12,35 @@ import {
 import { formatCurrency } from "@/lib/utils";
 import type { RevenueDataPoint } from "@/types";
 
+function formatYAxisTick(raw: number) {
+  const value = Number(raw) || 0;
+  if (value >= 1_000_000) {
+    return `₦${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (value >= 1_000) {
+    return `₦${(value / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return `₦${value}`;
+}
+
 export default function RevenueChart({ data }: { data: RevenueDataPoint[] }) {
+  const hasAnyRevenue =
+    Array.isArray(data) && data.some((point) => Number(point.revenue) > 0);
+
+  if (!Array.isArray(data) || data.length === 0 || !hasAnyRevenue) {
+    return (
+      <div className="h-72 w-full flex flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 bg-gray-50/50 text-center px-4">
+        <p className="text-sm font-medium text-gray-700">
+          No completed revenue recorded yet
+        </p>
+        <p className="mt-1 text-xs text-gray-500 max-w-xs">
+          Completed orders and verified invoice payments will appear here as a
+          revenue trend.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="h-72 w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -31,7 +59,7 @@ export default function RevenueChart({ data }: { data: RevenueDataPoint[] }) {
           <YAxis
             tick={{ fontSize: 12 }}
             stroke="#9ca3af"
-            tickFormatter={(value) => `₦${Number(value) / 1000}k`}
+            tickFormatter={formatYAxisTick}
           />
           <Tooltip
             formatter={(value) => [formatCurrency(Number(value)), "Revenue"]}
@@ -45,7 +73,6 @@ export default function RevenueChart({ data }: { data: RevenueDataPoint[] }) {
           <Area
             type="monotone"
             dataKey="revenue"
-            // stroke="#16a34a"
             stroke="#2416a3"
             strokeWidth={2}
             fill="url(#revenueFill)"

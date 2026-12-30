@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { useCurrentVendor, useIsIitialized } from "@/store/authStore";
+import { useCurrentVendor, useIsInitialized } from "@/store/authStore";
 
 
 /*
@@ -22,7 +22,7 @@ export default function AdminGuard({
   children: React.ReactNode;
 }) {
   const vendor = useCurrentVendor();
-  const isInitialized = useIsIitialized();
+  const isInitialized = useIsInitialized();
 
   const router = useRouter();
 
@@ -43,10 +43,10 @@ export default function AdminGuard({
   // While auth is initializing, show nothing (avoids flash of wrong content)
   if (!isInitialized) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-admin-bg">
+      <div className="flex min-h-screen items-center justify-center bg-[#0D1117]">
         <div className="flex flex-col items-center gap-3">
-          <div className="size-8 animate-spin rounded-full border-2 border-admin-accent border-t-transparent" />
-          <p className="text-sm text-admin-muted">Loading admin panel…</p>
+          <div className="size-8 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+          <p className="text-sm text-white/50">Loading admin panel…</p>
         </div>
       </div>
     );

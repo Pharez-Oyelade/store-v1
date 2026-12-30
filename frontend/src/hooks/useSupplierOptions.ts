@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import { useSuppliers } from "@/hooks/useSuppliers";
 import { useAuthStore } from "@/store/authStore";
 
@@ -65,24 +65,33 @@ export function useSupplierOptions() {
   // Fetch vendor's existing suppliers (up to 100) to harvest existing materials
   const { data: suppliersData } = useSuppliers({ limit: 100 });
 
-  // Local storage state for user-added custom materials
-  const [customOptions, setCustomOptions] = useState<StoredSupplierOptions>(() => {
-    if (typeof window === "undefined") {
-      return { materials: [] };
-    }
-    try {
-      const stored = localStorage.getItem(storageKey);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return {
-          materials: Array.isArray(parsed.materials) ? parsed.materials : [],
-        };
+  const readStoredOptions = useCallback(
+    (key: string): StoredSupplierOptions => {
+      if (typeof window === "undefined") return { materials: [] };
+      try {
+        const stored = localStorage.getItem(key);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          return {
+            materials: Array.isArray(parsed.materials) ? parsed.materials : [],
+          };
+        }
+      } catch (e) {
+        console.error("Failed to load supplier options from localStorage", e);
       }
-    } catch (e) {
-      console.error("Failed to load supplier options from localStorage", e);
-    }
-    return { materials: [] };
-  });
+      return { materials: [] };
+    },
+    [],
+  );
+
+  // Local storage state for user-added custom materials
+  const [customOptions, setCustomOptions] = useState<StoredSupplierOptions>(() =>
+    readStoredOptions(storageKey),
+  );
+
+  useEffect(() => {
+    setCustomOptions(readStoredOptions(storageKey));
+  }, [storageKey, readStoredOptions]);
 
   // Persist custom options to localStorage
   const saveCustomOptions = useCallback(

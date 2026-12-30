@@ -3,6 +3,8 @@
  * Ready for Resend / Termii API credentials, with robust logging for local testing.
  */
 
+import { escapeHtml, getPrimaryFrontendUrl } from "../utils/html.js";
+
 export const sendEmail = async ({ to, subject, html, text }) => {
   // L4: Validate recipient email address safety guard
   if (!to || typeof to !== "string" || !to.includes("@")) {
@@ -23,11 +25,18 @@ export const sendEmail = async ({ to, subject, html, text }) => {
           from: process.env.EMAIL_FROM || "Vendra <onboarding@resend.dev>",
           to,
           subject,
-          html: html || `<p>${text}</p>`,
+          html: html || `<p>${escapeHtml(text).replace(/\n/g, "<br/>")}</p>`,
           text,
         }),
+        signal: AbortSignal.timeout(15000),
       });
-      const data = await response.json();
+      const rawText = await response.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { raw: rawText };
+      }
       if (!response.ok) {
         console.error("❌ Resend API Error:", data);
         return { success: false, error: data };
@@ -51,6 +60,7 @@ export const sendEmail = async ({ to, subject, html, text }) => {
 
 
 export const sendPasswordResetEmail = async (email, resetUrl) => {
+  const safeResetUrl = escapeHtml(resetUrl);
   const subject = "Reset your Vendra password";
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 8px;">
@@ -58,9 +68,9 @@ export const sendPasswordResetEmail = async (email, resetUrl) => {
       <p>Hello,</p>
       <p>We received a request to reset your Vendra store password.</p>
       <div style="margin: 24px 0;">
-        <a href="${resetUrl}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Reset Password</a>
+        <a href="${safeResetUrl}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Reset Password</a>
       </div>
-      <p style="color: #666; font-size: 14px;">This link will expire in 24 hours. If you did not request this, please ignore this email.</p>
+      <p style="color: #666; font-size: 14px;">This link will expire in 60 minutes. If you did not request this, please ignore this email.</p>
     </div>
   `;
   const text = `Reset your Vendra password by visiting: ${resetUrl}`;
@@ -68,13 +78,13 @@ export const sendPasswordResetEmail = async (email, resetUrl) => {
 };
 
 export const sendWelcomeTrialEmail = async (email, { businessName, trialDays = 14 }) => {
-
+  const safeBusinessName = escapeHtml(businessName);
   const subject = `Welcome to Vendra — Your ${trialDays}-Day Free Trial on The Stitch Plan`;
-  const dashboardUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/dashboard`;
+  const dashboardUrl = `${getPrimaryFrontendUrl()}/dashboard`;
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 8px;">
       <h2 style="color: #0D6B31;">Vendra</h2>
-      <p>Hello <strong>${businessName}</strong>,</p>
+      <p>Hello <strong>${safeBusinessName}</strong>,</p>
       <p>Welcome to Vendra! Your account has been activated with a <strong>${trialDays}-day free trial on The Stitch Plan</strong>.</p>
       <p>Here is what you have unlocked during your trial:</p>
       <ul>
@@ -84,7 +94,7 @@ export const sendWelcomeTrialEmail = async (email, { businessName, trialDays = 1
         <li>Customer debt & balance collection tracking</li>
       </ul>
       <div style="margin: 24px 0;">
-        <a href="${dashboardUrl}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Open Your Dashboard</a>
+        <a href="${escapeHtml(dashboardUrl)}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Open Your Dashboard</a>
       </div>
       <p style="color: #666; font-size: 14px;">No credit card required. Enjoy building your fashion business!</p>
     </div>
@@ -94,16 +104,18 @@ export const sendWelcomeTrialEmail = async (email, { businessName, trialDays = 1
 };
 
 export const sendSubscriptionExpiringEmail = async (email, { businessName, plan = "Stitch", daysLeft = 3, renewUrl }) => {
+  const safeBusinessName = escapeHtml(businessName);
+  const safePlan = escapeHtml(plan);
   const subject = `Action Required: Your Vendra ${plan} Plan expires in ${daysLeft} day${daysLeft !== 1 ? "s" : ""}`;
-  const url = renewUrl || `${process.env.FRONTEND_URL || "http://localhost:3000"}/dashboard/settings`;
+  const url = renewUrl || `${getPrimaryFrontendUrl()}/dashboard/settings?tab=billing`;
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 8px;">
       <h2 style="color: #0D6B31;">Vendra</h2>
-      <p>Hello <strong>${businessName}</strong>,</p>
-      <p>Your subscription/trial on <strong>The ${plan} Plan</strong> will expire in <strong>${daysLeft} day${daysLeft !== 1 ? "s" : ""}</strong>.</p>
+      <p>Hello <strong>${safeBusinessName}</strong>,</p>
+      <p>Your subscription/trial on <strong>The ${safePlan} Plan</strong> will expire in <strong>${daysLeft} day${daysLeft !== 1 ? "s" : ""}</strong>.</p>
       <p>To keep your expanded product catalog (50 products) and active bespoke orders without interruption, renew or upgrade your subscription before it ends.</p>
       <div style="margin: 24px 0;">
-        <a href="${url}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Renew / Upgrade Plan</a>
+        <a href="${escapeHtml(url)}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Renew / Upgrade Plan</a>
       </div>
       <p style="color: #666; font-size: 14px;">If not renewed, your account will automatically transition to the Free plan (5 products, 5 orders/month).</p>
     </div>
@@ -113,13 +125,15 @@ export const sendSubscriptionExpiringEmail = async (email, { businessName, plan 
 };
 
 export const sendSubscriptionExpiredEmail = async (email, { businessName, plan = "Stitch", upgradeUrl }) => {
+  const safeBusinessName = escapeHtml(businessName);
+  const safePlan = escapeHtml(plan);
   const subject = `Your Vendra ${plan} Plan has expired — Account moved to Free plan`;
-  const url = upgradeUrl || `${process.env.FRONTEND_URL || "http://localhost:3000"}/dashboard/settings`;
+  const url = upgradeUrl || `${getPrimaryFrontendUrl()}/dashboard/settings?tab=billing`;
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 8px;">
       <h2 style="color: #0D6B31;">Vendra</h2>
-      <p>Hello <strong>${businessName}</strong>,</p>
-      <p>Your <strong>The ${plan} Plan</strong> has ended. Your store has now been moved to the <strong>Free Plan</strong>.</p>
+      <p>Hello <strong>${safeBusinessName}</strong>,</p>
+      <p>Your <strong>The ${safePlan} Plan</strong> has ended. Your store has now been moved to the <strong>Free Plan</strong>.</p>
       <p>On the Free Plan:</p>
       <ul>
         <li>You can manage up to <strong>5 products</strong></li>
@@ -127,7 +141,7 @@ export const sendSubscriptionExpiredEmail = async (email, { businessName, plan =
       </ul>
       <p>Your existing data is safe. You can upgrade anytime to unlock higher limits.</p>
       <div style="margin: 24px 0;">
-        <a href="${url}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Upgrade Back to Stitch (₦4,900/mo)</a>
+        <a href="${escapeHtml(url)}" style="background-color: #0D6B31; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Upgrade Back to Stitch (₦4,900/mo)</a>
       </div>
     </div>
   `;
@@ -148,25 +162,29 @@ export const sendOnlinePaymentConfirmationEmail = async (email, {
   const subject = `Payment Confirmed: ${invoiceNumber} — ${storeName}`;
   const formattedAmount = `₦${Number(amountPaid || 0).toLocaleString()}`;
   const formattedBalance = `₦${Number(balanceRemaining || 0).toLocaleString()}`;
-  const url = viewUrl || `${process.env.FRONTEND_URL || "http://localhost:3000"}`;
+  const url = viewUrl || getPrimaryFrontendUrl();
   const downloadUrl = receiptDownloadUrl || (url.includes("/i/") ? `${url}?download=receipt` : `${url}`);
+  const safeStoreName = escapeHtml(storeName);
+  const safeCustomerName = escapeHtml(customerName);
+  const safeInvoiceNumber = escapeHtml(invoiceNumber);
+  const safeOrderNumber = orderNumber ? escapeHtml(orderNumber) : "";
 
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
       <div style="border-bottom: 2px solid #0D6B31; padding-bottom: 16px; margin-bottom: 20px;">
-        <h2 style="color: #0D6B31; margin: 0; font-size: 22px;">${storeName}</h2>
+        <h2 style="color: #0D6B31; margin: 0; font-size: 22px;">${safeStoreName}</h2>
         <p style="color: #6b7280; margin: 4px 0 0 0; font-size: 13px;">Payment Receipt & Confirmation</p>
       </div>
-      <p style="font-size: 15px; color: #111827;">Hello <strong>${customerName}</strong>,</p>
+      <p style="font-size: 15px; color: #111827;">Hello <strong>${safeCustomerName}</strong>,</p>
       <p style="font-size: 14px; color: #374151; line-height: 1.5;">
-        Thank you for your payment! We have successfully received and verified your payment of <strong>${formattedAmount}</strong> for Invoice <strong>${invoiceNumber}</strong>${orderNumber ? ` (Order #${orderNumber})` : ""}.
+        Thank you for your payment! We have successfully received and verified your payment of <strong>${formattedAmount}</strong> for Invoice <strong>${safeInvoiceNumber}</strong>${safeOrderNumber ? ` (Order #${safeOrderNumber})` : ""}.
       </p>
 
       <div style="background-color: #f9fafb; border-radius: 8px; padding: 16px; margin: 20px 0; border: 1px solid #f3f4f6;">
         <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
           <tr>
             <td style="padding: 6px 0; color: #6b7280;">Invoice Number:</td>
-            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${invoiceNumber}</td>
+            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${safeInvoiceNumber}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #6b7280;">Amount Paid:</td>
@@ -208,7 +226,13 @@ export const sendManualPaymentProofPromptEmail = async (vendorEmail, {
 }) => {
   const subject = `⚠️ Action Required: New Payment Proof Uploaded for Invoice ${invoiceNumber}`;
   const formattedAmount = `₦${Number(amount || 0).toLocaleString()}`;
-  const url = reviewUrl || `${process.env.FRONTEND_URL || "http://localhost:3000"}/dashboard/invoices`;
+  const url = reviewUrl || `${getPrimaryFrontendUrl()}/dashboard/invoices`;
+  const safeVendorName = escapeHtml(vendorName);
+  const safeCustomerName = escapeHtml(customerName);
+  const safeInvoiceNumber = escapeHtml(invoiceNumber);
+  const safeSenderName = escapeHtml(senderName || "Not provided");
+  const safeBankName = bankName ? escapeHtml(bankName) : "";
+  const safeReference = reference ? escapeHtml(reference) : "";
 
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
@@ -216,9 +240,9 @@ export const sendManualPaymentProofPromptEmail = async (vendorEmail, {
         <h2 style="color: #92400e; margin: 0; font-size: 20px;">Payment Proof Verification Needed</h2>
         <p style="color: #6b7280; margin: 4px 0 0 0; font-size: 13px;">Customer submitted bank transfer details</p>
       </div>
-      <p style="font-size: 15px; color: #111827;">Hello <strong>${vendorName}</strong>,</p>
+      <p style="font-size: 15px; color: #111827;">Hello <strong>${safeVendorName}</strong>,</p>
       <p style="font-size: 14px; color: #374151; line-height: 1.5;">
-        Customer <strong>${customerName}</strong> has just submitted a bank transfer payment proof for Invoice <strong>${invoiceNumber}</strong>. Please check your bank account and confirm receipt.
+        Customer <strong>${safeCustomerName}</strong> has just submitted a bank transfer payment proof for Invoice <strong>${safeInvoiceNumber}</strong>. Please check your bank account and confirm receipt.
       </p>
 
       <div style="background-color: #fffbeb; border-radius: 8px; padding: 16px; margin: 20px 0; border: 1px solid #fef3c7;">
@@ -229,10 +253,10 @@ export const sendManualPaymentProofPromptEmail = async (vendorEmail, {
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #78350f;">Sender Account Name:</td>
-            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${senderName || "Not provided"}</td>
+            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${safeSenderName}</td>
           </tr>
-          ${bankName ? `<tr><td style="padding: 6px 0; color: #78350f;">Sender Bank:</td><td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${bankName}</td></tr>` : ""}
-          ${reference ? `<tr><td style="padding: 6px 0; color: #78350f;">Transfer Ref / Notes:</td><td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${reference}</td></tr>` : ""}
+          ${safeBankName ? `<tr><td style="padding: 6px 0; color: #78350f;">Sender Bank:</td><td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${safeBankName}</td></tr>` : ""}
+          ${safeReference ? `<tr><td style="padding: 6px 0; color: #78350f;">Transfer Ref / Notes:</td><td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${safeReference}</td></tr>` : ""}
         </table>
       </div>
 
@@ -273,7 +297,11 @@ export const sendStorePaymentNotificationEmail = async (vendorEmail, {
   const formattedAmount = `₦${Number(amountPaid || 0).toLocaleString()}`;
   const formattedBalance = `₦${Number(balanceRemaining || 0).toLocaleString()}`;
   const subject = `💰 Payment Received: ${formattedAmount} for Invoice #${invoiceNumber}`;
-  const url = viewUrl || `${process.env.FRONTEND_URL || "http://localhost:3000"}/dashboard/invoices`;
+  const url = viewUrl || `${getPrimaryFrontendUrl()}/dashboard/invoices`;
+  const safeVendorName = escapeHtml(vendorName);
+  const safeCustomerName = escapeHtml(customerName);
+  const safeInvoiceNumber = escapeHtml(invoiceNumber);
+  const safeChannel = escapeHtml(channel);
 
   const html = `
     <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
@@ -281,16 +309,16 @@ export const sendStorePaymentNotificationEmail = async (vendorEmail, {
         <h2 style="color: #0D6B31; margin: 0; font-size: 20px;">Payment Received!</h2>
         <p style="color: #6b7280; margin: 4px 0 0 0; font-size: 13px;">Funds successfully processed & recorded</p>
       </div>
-      <p style="font-size: 15px; color: #111827;">Hello <strong>${vendorName}</strong>,</p>
+      <p style="font-size: 15px; color: #111827;">Hello <strong>${safeVendorName}</strong>,</p>
       <p style="font-size: 14px; color: #374151; line-height: 1.5;">
-        You have received a payment of <strong>${formattedAmount}</strong> for Invoice <strong>#${invoiceNumber}</strong> from customer <strong>${customerName}</strong> via ${channel}.
+        You have received a payment of <strong>${formattedAmount}</strong> for Invoice <strong>#${safeInvoiceNumber}</strong> from customer <strong>${safeCustomerName}</strong> via ${safeChannel}.
       </p>
 
       <div style="background-color: #f0fdf4; border-radius: 8px; padding: 16px; margin: 20px 0; border: 1px solid #bbf7d0;">
         <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
           <tr>
             <td style="padding: 6px 0; color: #166534;">Invoice Number:</td>
-            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">#${invoiceNumber}</td>
+            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">#${safeInvoiceNumber}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #166534;">Amount Collected:</td>
@@ -304,7 +332,7 @@ export const sendStorePaymentNotificationEmail = async (vendorEmail, {
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #166534;">Payment Channel:</td>
-            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${channel}</td>
+            <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">${safeChannel}</td>
           </tr>
         </table>
       </div>
@@ -432,14 +460,20 @@ export const sendNewOrderNotificationEmail = async (vendorEmail, {
       });
 
   const subject = channel.subject;
-  const dashboardOrderUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/dashboard/orders/${orderId}`;
+  const dashboardOrderUrl = `${getPrimaryFrontendUrl()}/dashboard/orders/${orderId}`;
+  const safeVendorName = escapeHtml(vendorName);
+  const safeCustomerName = escapeHtml(customerName);
+  const safeCustomerPhone = escapeHtml(customerPhone);
+  const safeCustomerEmail = escapeHtml(customerEmail);
+  const safePaymentRef = escapeHtml(paymentReference);
+  const safeNotes = escapeHtml(notes);
 
   // Build items rows
   const itemRowsHtml = (items || []).map((item) => `
     <tr>
       <td style="padding: 10px 8px; border-bottom: 1px solid #f3f4f6; color: #111827;">
-        <strong>${item.productName || item.name || "Product"}</strong>
-        ${item.variantLabel ? `<br><span style="font-size: 12px; color: #6b7280;">Option: ${item.variantLabel}</span>` : ""}
+        <strong>${escapeHtml(item.productName || item.name || "Product")}</strong>
+        ${item.variantLabel ? `<br><span style="font-size: 12px; color: #6b7280;">Option: ${escapeHtml(item.variantLabel)}</span>` : ""}
       </td>
       <td style="padding: 10px 8px; border-bottom: 1px solid #f3f4f6; text-align: center; color: #374151;">
         ${item.quantity}
@@ -478,10 +512,10 @@ export const sendNewOrderNotificationEmail = async (vendorEmail, {
       </div>
 
       <p style="font-size: 15px; line-height: 1.5; color: #374151;">
-        Hello <strong>${vendorName}</strong>,
+        Hello <strong>${safeVendorName}</strong>,
       </p>
       <p style="font-size: 15px; line-height: 1.5; color: #374151;">
-        ${channel.intro}
+        ${channel.intro.replace(customerName, safeCustomerName)}
       </p>
 
       <!-- Customer & Delivery Box -->
@@ -492,28 +526,28 @@ export const sendNewOrderNotificationEmail = async (vendorEmail, {
         <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
           <tr>
             <td style="padding: 5px 0; color: #6b7280; width: 35%;">Order Channel:</td>
-            <td style="padding: 5px 0; font-weight: 600; color: #111827;">${channel.label}</td>
+            <td style="padding: 5px 0; font-weight: 600; color: #111827;">${escapeHtml(channel.label)}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0; color: #6b7280;">Customer Name:</td>
-            <td style="padding: 5px 0; font-weight: 600; color: #111827;">${customerName}</td>
+            <td style="padding: 5px 0; font-weight: 600; color: #111827;">${safeCustomerName}</td>
           </tr>
           <tr>
             <td style="padding: 5px 0; color: #6b7280;">Phone / WhatsApp:</td>
             <td style="padding: 5px 0; font-weight: 600; color: #111827;">
-              ${customerPhone} ${waLink ? `(<a href="${waLink}" style="color: #0D6B31; text-decoration: underline;">Chat on WhatsApp</a>)` : ""}
+              ${safeCustomerPhone} ${waLink ? `(<a href="${waLink}" style="color: #0D6B31; text-decoration: underline;">Chat on WhatsApp</a>)` : ""}
             </td>
           </tr>
           ${customerEmail ? `
             <tr>
               <td style="padding: 5px 0; color: #6b7280;">Email:</td>
-              <td style="padding: 5px 0; color: #111827;">${customerEmail}</td>
+              <td style="padding: 5px 0; color: #111827;">${safeCustomerEmail}</td>
             </tr>
           ` : ""}
           <tr>
             <td style="padding: 5px 0; color: #6b7280; vertical-align: top;">Delivery Address:</td>
             <td style="padding: 5px 0; font-weight: 600; color: #111827; line-height: 1.4;">
-              ${formattedAddress}
+              ${escapeHtml(formattedAddress)}
             </td>
           </tr>
           ${deliveryFee > 0 ? `
@@ -525,19 +559,19 @@ export const sendNewOrderNotificationEmail = async (vendorEmail, {
           <tr>
             <td style="padding: 5px 0; color: #6b7280;">Payment Method:</td>
             <td style="padding: 5px 0; font-weight: 600; color: ${paymentMethod === 'paystack' ? '#0D6B31' : '#111827'};">
-              ${paymentMethodLabel}
+              ${escapeHtml(paymentMethodLabel)}
             </td>
           </tr>
           ${paymentReference ? `
             <tr>
               <td style="padding: 5px 0; color: #6b7280;">Payment Ref:</td>
-              <td style="padding: 5px 0; font-family: monospace; font-size: 12px; color: #4b5563;">${paymentReference}</td>
+              <td style="padding: 5px 0; font-family: monospace; font-size: 12px; color: #4b5563;">${safePaymentRef}</td>
             </tr>
           ` : ""}
           ${notes ? `
             <tr>
               <td style="padding: 5px 0; color: #6b7280; vertical-align: top;">Order Notes:</td>
-              <td style="padding: 5px 0; color: #374151; font-style: italic;">"${notes}"</td>
+              <td style="padding: 5px 0; color: #374151; font-style: italic;">"${safeNotes}"</td>
             </tr>
           ` : ""}
         </table>
@@ -648,14 +682,19 @@ export const sendCustomerOrderConfirmationEmail = async (customerEmail, {
   const cleanPhone = vendorPhone ? vendorPhone.replace(/\D/g, "") : "";
   const merchantWaLink = cleanPhone ? `https://wa.me/${cleanPhone.startsWith("0") ? `234${cleanPhone.slice(1)}` : cleanPhone}` : "";
 
+  const safeStoreName = escapeHtml(storeName);
+  const safeCustomerName = escapeHtml(customerName);
+  const safeShortOrderId = escapeHtml(shortOrderId);
+  const safeFormattedAddress = escapeHtml(formattedAddress);
+
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 28px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff; color: #111827;">
       <div style="border-bottom: 2px solid #0D6B31; padding-bottom: 16px; margin-bottom: 20px;">
-        <h2 style="color: #0D6B31; margin: 0; font-size: 22px;">${storeName}</h2>
-        <p style="color: #6b7280; margin: 4px 0 0 0; font-size: 13px;">Order Confirmation #${shortOrderId}</p>
+        <h2 style="color: #0D6B31; margin: 0; font-size: 22px;">${safeStoreName}</h2>
+        <p style="color: #6b7280; margin: 4px 0 0 0; font-size: 13px;">Order Confirmation #${safeShortOrderId}</p>
       </div>
 
-      <p style="font-size: 15px; color: #111827;">Hello <strong>${customerName}</strong>,</p>
+      <p style="font-size: 15px; color: #111827;">Hello <strong>${safeCustomerName}</strong>,</p>
       <p style="font-size: 14px; color: #374151; line-height: 1.5;">
         Thank you for your order! We have safely received your order and are preparing your pieces.
       </p>
@@ -664,7 +703,7 @@ export const sendCustomerOrderConfirmationEmail = async (customerEmail, {
         <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
           <tr>
             <td style="padding: 6px 0; color: #6b7280;">Order Number:</td>
-            <td style="padding: 6px 0; font-weight: 700; text-align: right; color: #111827;">#${shortOrderId}</td>
+            <td style="padding: 6px 0; font-weight: 700; text-align: right; color: #111827;">#${safeShortOrderId}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #6b7280;">Total Amount:</td>
@@ -679,7 +718,7 @@ export const sendCustomerOrderConfirmationEmail = async (customerEmail, {
           <tr>
             <td style="padding: 6px 0; color: #6b7280; vertical-align: top;">Delivery Destination:</td>
             <td style="padding: 6px 0; font-weight: 600; text-align: right; color: #111827;">
-              ${formattedAddress}
+              ${safeFormattedAddress}
             </td>
           </tr>
         </table>
@@ -688,7 +727,7 @@ export const sendCustomerOrderConfirmationEmail = async (customerEmail, {
       ${merchantWaLink ? `
         <div style="margin: 24px 0; text-align: center;">
           <a href="${merchantWaLink}" style="background-color: #25D366; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px; display: inline-block;">
-            Message ${storeName} on WhatsApp
+            Message ${safeStoreName} on WhatsApp
           </a>
         </div>
       ` : ""}

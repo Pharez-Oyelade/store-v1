@@ -345,9 +345,11 @@ export default function AdminVendorProfilePage() {
                     </td>
                     <td className="px-4 py-3 text-white/60">{log.adminName}</td>
                     <td className="px-4 py-3 text-xs text-white/30">
-                      {log.details.reason
+                      {log.details?.reason
                         ? String(log.details.reason)
-                        : JSON.stringify(log.details)}
+                        : log.details
+                          ? JSON.stringify(log.details)
+                          : "—"}
                     </td>
                     <td className="px-4 py-3 text-xs text-white/30">
                       {format(new Date(log.createdAt), "MMM d, yyyy HH:mm")}
@@ -366,15 +368,18 @@ export default function AdminVendorProfilePage() {
         title="Suspend this vendor?"
         danger
         confirmLabel="Suspend"
+        isLoading={toggleStatus.isPending}
+        confirmDisabled={!suspendReason.trim()}
         onCancel={() => {
           setSuspendModal(false);
           setSuspendReason("");
         }}
         onConfirm={() => {
+          if (!suspendReason.trim()) return;
           toggleStatus.mutate(
-            { id, isActive: false, reason: suspendReason },
+            { id, isActive: false, reason: suspendReason.trim() },
             {
-              onSettled: () => {
+              onSuccess: () => {
                 setSuspendModal(false);
                 setSuspendReason("");
               },
@@ -399,11 +404,12 @@ export default function AdminVendorProfilePage() {
         open={activateModal}
         title="Activate this vendor?"
         confirmLabel="Activate"
+        isLoading={toggleStatus.isPending}
         onCancel={() => setActivateModal(false)}
         onConfirm={() => {
           toggleStatus.mutate(
             { id, isActive: true },
-            { onSettled: () => setActivateModal(false) },
+            { onSuccess: () => setActivateModal(false) },
           );
         }}
       />
@@ -413,15 +419,16 @@ export default function AdminVendorProfilePage() {
         open={subModal}
         title="Change subscription plan"
         confirmLabel="Apply Change"
+        isLoading={overrideSub.isPending}
         onCancel={() => {
           setSubModal(false);
           setSubReason("");
         }}
         onConfirm={() => {
           overrideSub.mutate(
-            { id, plan: newPlan, reason: subReason },
+            { id, plan: newPlan, reason: subReason.trim() || undefined },
             {
-              onSettled: () => {
+              onSuccess: () => {
                 setSubModal(false);
                 setSubReason("");
               },
@@ -462,17 +469,26 @@ export default function AdminVendorProfilePage() {
         open={emailModal}
         title={`Send Email to ${vendor.businessName}`}
         confirmLabel="Send Email"
+        isLoading={sendEmail.isPending}
+        confirmDisabled={
+          !vendor.email || !emailSubject.trim() || !emailMessage.trim()
+        }
         onCancel={() => {
           setEmailModal(false);
           setEmailSubject("");
           setEmailMessage("");
         }}
         onConfirm={() => {
-          if (!emailSubject || !emailMessage) return;
+          if (!vendor.email || !emailSubject.trim() || !emailMessage.trim())
+            return;
           sendEmail.mutate(
-            { id, subject: emailSubject, message: emailMessage },
             {
-              onSettled: () => {
+              id,
+              subject: emailSubject.trim(),
+              message: emailMessage.trim(),
+            },
+            {
+              onSuccess: () => {
                 setEmailModal(false);
                 setEmailSubject("");
                 setEmailMessage("");

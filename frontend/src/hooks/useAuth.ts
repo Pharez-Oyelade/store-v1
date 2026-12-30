@@ -3,34 +3,25 @@ import { useRouter, useSearchParams } from "next/navigation";
 import toast from "react-hot-toast";
 import { apiGet, apiPost } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
-import { getRoleHomePath, isPathAllowedForRole } from "@/lib/rbac";
-import { clearPersistedQueryCache } from "@/lib/offline/queryPersister";
+import { getRoleHomePath, sanitizeReturnUrl } from "@/lib/rbac";
+import { clearSessionState } from "@/lib/offline/sessionCleanup";
 import type { AuthUser, LoginCredentials, RegisterPayload } from "@/types";
 
 export const AUTH_QUERY_KEYS = {
   me: ["me"] as const,
 } as const;
 
-// useMe - fetch curent vendor on app load
 export function useMe() {
-  const { setVendor, clearVendor, setInitialized } = useAuthStore();
-
   return useQuery({
     queryKey: AUTH_QUERY_KEYS.me,
-
-    queryFn: async () => {
-      return apiGet<AuthUser>("/auth/me");
-    },
-
+    queryFn: async () => apiGet<AuthUser>("/auth/me"),
     retry: false,
-    staleTime: Infinity, //me data does no gostale on its own
+    staleTime: Infinity,
   });
 }
 
-// useLogin
 export function useLogin() {
   const queryClient = useQueryClient();
-
   const { setVendor, setInitialized } = useAuthStore();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -44,20 +35,27 @@ export function useLogin() {
       return apiPost<AuthUser>("/auth/login", payload);
     },
 
-    onSuccess: (vendor) => {
+    onSuccess: async (vendor) => {
+      // If switching accounts on a shared device, purge the previous account's offline stores first
+      const prevVendorId = useAuthStore.getState().vendor?._id;
+      if (prevVendorId && prevVendorId !== vendor._id) {
+        await clearSessionState();
+      }
+
       setVendor(vendor);
       setInitialized(true);
 
       queryClient.setQueryData(AUTH_QUERY_KEYS.me, vendor);
       const displayName = vendor.user?.name || vendor.businessName;
       toast.success(`Welcome back, ${displayName}!`);
-      
+
       const userRole = vendor.user?.role || vendor.role || "owner";
-      const from = searchParams.get("from");
-      if (vendor.role === "admin") {
-        router.push("/admin");
-      } else if (from && isPathAllowedForRole(from, userRole)) {
-        router.push(from);
+      const safeFrom = sanitizeReturnUrl(searchParams.get("from"), userRole);
+
+      if (vendor.role === "admin" && !vendor.user?.isTeamMember) {
+        router.push(safeFrom || "/admin");
+      } else if (safeFrom) {
+        router.push(safeFrom);
       } else {
         router.push(getRoleHomePath(userRole));
       }
@@ -69,7 +67,6 @@ export function useLogin() {
   });
 }
 
-// UseRegister
 export function useRegister() {
   const queryClient = useQueryClient();
   const { setVendor, setInitialized } = useAuthStore();
@@ -79,7 +76,8 @@ export function useRegister() {
     mutationFn: (payload: RegisterPayload) =>
       apiPost<AuthUser>("/auth/register", payload),
 
-    onSuccess: (vendor) => {
+    onSuccess: async (vendor) => {
+      await clearSessionState();
       setVendor(vendor);
       setInitialized(true);
       queryClient.setQueryData(AUTH_QUERY_KEYS.me, vendor);
@@ -93,31 +91,23 @@ export function useRegister() {
   });
 }
 
-// useLogout
 export function useLogout() {
-  const queryClient = useQueryClient();
-  const { clearVendor } = useAuthStore();
   const router = useRouter();
 
   return useMutation({
-    mutationFn: () => apiPost("/auth/logout"),
+    mutationFn: async () => {
+      // Wait for backend cookie clear (bounded to 3s) BEFORE redirecting so middleware doesn't bounce back
+      try {
+        await apiPost("/auth/logout", undefined, { timeout: 3000 });
+      } catch {
+        // Proceed with local teardown even if offline
+      }
+      await clearSessionState();
+    },
 
-    onMutate: async () => {
-      // Optimistic UI change: Immediately clear client state, query caches, and redirect
-      clearVendor();
-      queryClient.removeQueries({ queryKey: AUTH_QUERY_KEYS.me });
-      queryClient.clear(); // Nuke in-memory cache immediately
-      clearPersistedQueryCache().catch(() => {}); // Nuke IndexedDB offline cache
+    onSettled: () => {
       toast.success("Signed out successfully.");
       router.replace("/login");
-    },
-
-    onSuccess: () => {
-      // Backend cookie was successfully expired; state already cleared optimistically
-    },
-
-    onError: () => {
-      // Even if network fails or offline, local state and UI are already securely cleared
     },
   });
 }

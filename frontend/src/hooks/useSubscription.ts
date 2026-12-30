@@ -30,9 +30,9 @@ export const useVerifyUpgrade = () => {
     onSuccess: (data: any) => {
       toast.success(`Successfully upgraded to ${data.plan} plan!`);
       queryClient.invalidateQueries({ queryKey: ["subscription", "current"] });
-      queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
-      
-      // Update local auth store so UI reflects it immediately
+      queryClient.invalidateQueries({ queryKey: ["me"] });
+      queryClient.invalidateQueries({ queryKey: ["vendor", "profile"] });
+
       if (vendor) {
         setVendor({ ...vendor, subscriptionPlan: data.plan, subscriptionStatus: SubscriptionStatus.Active });
       }

@@ -1,4 +1,6 @@
-import type React from "react";
+"use client";
+
+import React from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TrendingUp, TrendingDown } from "lucide-react";
@@ -115,6 +117,7 @@ export function VendorStatusBadge({
   lastActiveAt?: string | Date | null;
   activityStatus?: "active" | "inactive" | "suspended";
 }) {
+  const [nowMs] = React.useState(() => Date.now());
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
   const effectiveActivity = lastActiveAt || lastLogin;
 
@@ -123,7 +126,7 @@ export function VendorStatusBadge({
     status = "suspended";
   } else if (activityStatus) {
     status = activityStatus;
-  } else if (!effectiveActivity || Date.now() - new Date(effectiveActivity).getTime() > thirtyDaysMs) {
+  } else if (!effectiveActivity || nowMs - new Date(effectiveActivity).getTime() > thirtyDaysMs) {
     status = "inactive";
   } else {
     status = "active";
@@ -251,6 +254,8 @@ export function ConfirmModal({
   message,
   confirmLabel = "Confirm",
   danger = false,
+  isLoading = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -260,6 +265,8 @@ export function ConfirmModal({
   message?: string;
   confirmLabel?: string;
   danger?: boolean;
+  isLoading?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children?: React.ReactNode;
@@ -267,7 +274,12 @@ export function ConfirmModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+    >
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#161B22] p-6 shadow-2xl">
         <h3 className="text-base font-semibold text-white">{title}</h3>
         {message && (
@@ -276,21 +288,25 @@ export function ConfirmModal({
         {children && <div className="mt-4">{children}</div>}
         <div className="mt-6 flex justify-end gap-3">
           <button
+            type="button"
+            disabled={isLoading}
             onClick={onCancel}
-            className="rounded-lg border border-white/10 px-4 py-2 text-sm font-medium text-white/60 transition-colors hover:bg-white/5 hover:text-white"
+            className="rounded-lg border border-white/10 px-4 py-2 text-sm font-medium text-white/60 transition-colors hover:bg-white/5 hover:text-white disabled:opacity-40"
           >
             Cancel
           </button>
           <button
+            type="button"
+            disabled={isLoading || confirmDisabled}
             onClick={onConfirm}
             className={cn(
-              "rounded-lg px-4 py-2 text-sm font-semibold text-white transition-colors",
+              "rounded-lg px-4 py-2 text-sm font-semibold text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed",
               danger
                 ? "bg-rose-500 hover:bg-rose-600"
                 : "bg-indigo-500 hover:bg-indigo-600",
             )}
           >
-            {confirmLabel}
+            {isLoading ? "Processing…" : confirmLabel}
           </button>
         </div>
       </div>
@@ -313,14 +329,17 @@ export function AdminSkeleton({ rows = 3 }: { rows?: number }) {
 }
 
 /* ─── Format helpers ──────────────────────────────────────────── */
-export function formatNaira(amount: number): string {
-  return `₦${amount.toLocaleString("en-NG")}`;
+export function formatNaira(amount: number | null | undefined): string {
+  const safe = Number(amount);
+  return `₦${(Number.isFinite(safe) ? safe : 0).toLocaleString("en-NG")}`;
 }
 
-export function formatCompact(num: number): string {
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
-  return num.toString();
+export function formatCompact(num: number | null | undefined): string {
+  const safe = Number(num);
+  if (!Number.isFinite(safe)) return "0";
+  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(1)}M`;
+  if (safe >= 1_000) return `${(safe / 1_000).toFixed(1)}K`;
+  return safe.toString();
 }
 
 const MONTH_NAMES = [

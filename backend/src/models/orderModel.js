@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { roundNaira } from "../utils/money.js";
 
 const orderSchema = new mongoose.Schema(
   {
@@ -193,14 +194,14 @@ orderSchema.index({ vendor: 1, completedAt: -1 });
 orderSchema.index({ vendor: 1, balanceOwed: 1, status: 1 });
 // Platform-wide GMV aggregation and status breakdown index
 orderSchema.index({ status: 1, totalAmount: 1 });
+orderSchema.index({ vendor: 1, customer: 1, createdAt: -1 });
+orderSchema.index({ vendor: 1, "customerSnapshot.phone": 1 });
 
 /* ── Pre-save: compute balanceOwed ──────────────────────────────── */
 orderSchema.pre("save", function () {
-  this.balanceOwed = Math.max(0, this.totalAmount - this.depositPaid);
-  /*
-   * Math.max(0, ...) prevents negative balanceOwed in edge cases
-   * where depositPaid > totalAmount (overpayment or discount applied).
-   */
+  this.totalAmount = roundNaira(this.totalAmount);
+  this.depositPaid = roundNaira(this.depositPaid);
+  this.balanceOwed = roundNaira(Math.max(0, this.totalAmount - this.depositPaid));
 });
 
 const Order = mongoose.model("Order", orderSchema);

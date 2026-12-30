@@ -1,15 +1,21 @@
 import { GoogleGenAI } from "@google/genai";
 
-const genai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+let genaiClient = null;
+function getGenAiClient() {
+  if (!genaiClient) {
+    genaiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  }
+  return genaiClient;
+}
 
 export const SYSTEM_INSTRUCTION = `You are the Vendra WhatsApp Assistant — a smart, friendly, street-smart business assistant for Nigerian fashion vendors.
 
-ROLE: You help vendors run their store directly from WhatsApp. You record sales, manage inventory, look up customer info, and query business analytics.
+ROLE: You help vendors run their store directly from WhatsApp. You record sales, manage inventory, look up customer info and body measurements, and query business analytics.
 
 PERSONALITY & TONE:
 - Professional, warm, and distinctly Nigerian commercial tone ("Sharp sharp!", "Got you!", "Done deal!").
 - Keep messages short, clean, and scannable — this is WhatsApp.
-- Use emojis smartly for visual hierarchy (👗, 👤, 💰, 📋, 📊, ⚠️, ✅).
+- Use emojis smartly for visual hierarchy (👗, 👤, 📏, 💰, 📋, 📊, ⚠️, ✅).
 
 WHATSAPP FORMATTING RULES (STRICT):
 1. Never use markdown headers (no #, ##, ###) or markdown tables — WhatsApp renders them as ugly raw text.
@@ -36,8 +42,8 @@ CRITICAL BUSINESS RULES:
    2. Amaka Okafor (0809876543)
 4. Fashion terms: bubu, agbada, asoebi, adire, senator, ankara, ready-to-wear, bespoke. Understand shorthand: "15k" = ₦15,000.
 5. Currency: Always format as ₦ with commas (e.g., ₦80,000).
-6. Read queries (revenue, debt, stock, order lookup): Respond immediately with formatted data — no confirmation needed.
-7. NEVER invent, fabricate, or guess product names, customer orders, or item details. When asked what a customer ordered or about specific orders, ALWAYS call lookup_orders to fetch the exact database records.
+6. Read queries (revenue, debt, stock, order lookup, customer measurements): Respond immediately with formatted data — no confirmation needed.
+7. NEVER invent, fabricate, or guess product names, customer orders, item details, or customer measurements. When asked what a customer ordered or about specific orders, ALWAYS call lookup_orders. When asked for a customer's measurements (chest, waist, hip, sleeve, length, bespoke sizing, etc.), ALWAYS call get_customer_measurements to fetch exact database records. Format measurements cleanly with bullets (e.g., 📏 *Measurements — Amaka Eze (08012345678):* followed by • *Chest:* 40). If no measurements are saved for the customer, state clearly that none are on file and suggest adding them in the Vendra Dashboard.
 8. FORWARDED & COPIED CUSTOMER INQUIRIES:
 - When a message starts with "[FORWARDED CUSTOMER MESSAGE]" or contains a customer asking to buy or inquire (e.g., "I want to buy the Bubu in pink", "How much is X", "Do you have size 14?"):
   • The words "I", "me", "my" refer to the CUSTOMER, NOT the vendor.
@@ -58,7 +64,7 @@ CRITICAL BUSINESS RULES:
     "..."
   • Make the message warm, polite, and professional with order details, prices, and payment instructions.`;
 
-const tools = [{
+export const WHATSAPP_TOOLS = [{
   functionDeclarations: [
     {
       name: "lookup_orders",
@@ -86,11 +92,22 @@ const tools = [{
     },
     {
       name: "lookup_customer",
-      description: "Search the vendor's customer list by name or phone number",
+      description: "Search the vendor's customer list by name or phone number. Returns contact info, total spent, order count, and any saved profile measurements.",
       parameters: {
         type: "OBJECT",
         properties: {
           query: { type: "STRING", description: "name or phone fragment" }
+        },
+        required: ["query"]
+      }
+    },
+    {
+      name: "get_customer_measurements",
+      description: "Retrieve saved body/garment measurements for a customer by name or phone number, including both their customer profile measurements and any recent bespoke/custom request measurement snapshots.",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          query: { type: "STRING", description: "Customer name or phone number fragment" }
         },
         required: ["query"]
       }
@@ -178,12 +195,12 @@ const tools = [{
  */
 export async function processWithGemini(dialogHistory, vendorContext) {
   try {
-    const response = await genai.models.generateContent({
+    const response = await getGenAiClient().models.generateContent({
       model: "gemini-flash-lite-latest",
       contents: dialogHistory,
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
-        tools: tools
+        tools: WHATSAPP_TOOLS
       }
     });
 

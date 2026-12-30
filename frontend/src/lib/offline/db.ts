@@ -113,3 +113,30 @@ export async function withStore<T>(
     tx.onabort = () => reject(tx.error || new Error("Transaction aborted"));
   });
 }
+
+/**
+ * Atomically wipes every offline store (outbox, blobs, local_records, id_map, query_cache)
+ * on logout, 401 session expiry, or user account switch to prevent cross-account data leaks.
+ */
+export async function clearAllOfflineData(): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    const db = await getDB();
+    const storeNames = Object.values(STORES).filter((name) =>
+      db.objectStoreNames.contains(name)
+    );
+    if (storeNames.length === 0) return;
+
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeNames, "readwrite");
+      for (const name of storeNames) {
+        tx.objectStore(name).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Clear aborted"));
+    });
+  } catch (err) {
+    console.warn("[OfflineDB] Failed to clear all offline stores:", err);
+  }
+}

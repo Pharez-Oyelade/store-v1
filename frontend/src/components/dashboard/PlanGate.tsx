@@ -70,7 +70,11 @@ export default function PlanGate({
   if (fallbackMode === "blur") {
     return (
       <div className="relative overflow-hidden rounded-2xl">
-        <div className="pointer-events-none filter blur-md select-none opacity-40">
+        <div
+          className="pointer-events-none filter blur-md select-none opacity-40"
+          inert={true}
+          aria-hidden="true"
+        >
           {children}
         </div>
         <div className="absolute inset-0 z-10 flex items-center justify-center p-6 bg-white/60 backdrop-blur-xs">

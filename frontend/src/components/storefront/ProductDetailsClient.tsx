@@ -4,6 +4,7 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import { useVendorCart } from "@/store/cartStore";
+import { useStorefrontHref } from "@/hooks/useStorefrontHref";
 import { formatCurrency, buildWhatsAppLink } from "@/lib/utils";
 import {
   ShoppingBag,
@@ -405,13 +406,43 @@ export function ProductDetailsClient({
    * 5. Quantity & Cart State
    * ────────────────────────────────────────────────────────────────── */
   const [quantity, setQuantity] = useState(1);
-  const { addItem } = useVendorCart(handle);
+  const { items: cartItems, addItem } = useVendorCart(handle);
+  const storeHref = useStorefrontHref(handle);
+
+  // Clamp quantity whenever the user switches to a variant with lower stock
+  useEffect(() => {
+    if (selectedStock > 0 && quantity > selectedStock) {
+      setQuantity(selectedStock);
+    } else if (selectedStock > 0 && quantity < 1) {
+      setQuantity(1);
+    }
+  }, [selectedStock, quantity]);
+
+  const existingInCartQty = useMemo(() => {
+    if (!selectedVariant) return 0;
+    return cartItems.reduce((sum, item) => {
+      if (
+        item.productId === product._id &&
+        (item.variantId === selectedVariant._id ||
+          item.variantLabel === selectedVariant.label)
+      ) {
+        return sum + item.quantity;
+      }
+      return sum;
+    }, 0);
+  }, [cartItems, product._id, selectedVariant]);
+
+  const remainingCanAdd = Math.max(0, selectedStock - existingInCartQty);
 
   const handleIncrement = () => {
-    if (quantity < selectedStock) {
+    if (quantity < remainingCanAdd) {
       setQuantity((q) => q + 1);
     } else {
-      toast.error(`Only ${selectedStock} pieces available in this option.`);
+      toast.error(
+        existingInCartQty > 0
+          ? `Only ${selectedStock} available (${existingInCartQty} already in your bag).`
+          : `Only ${selectedStock} pieces available in this option.`
+      );
     }
   };
 
@@ -427,8 +458,17 @@ export function ProductDetailsClient({
       return;
     }
 
-    if (quantity > selectedStock) {
-      toast.error(`Only ${selectedStock} pieces available.`);
+    if (remainingCanAdd <= 0) {
+      toast.error(
+        `You already have all ${selectedStock} available piece(s) in your bag.`
+      );
+      return;
+    }
+
+    if (quantity > remainingCanAdd) {
+      toast.error(
+        `Only ${remainingCanAdd} more piece(s) available (${existingInCartQty} already in your bag).`
+      );
       return;
     }
 
@@ -440,6 +480,7 @@ export function ProductDetailsClient({
       quantity,
       image: product.images?.[activeImageIndex]?.url || product.images?.[0]?.url,
       variantLabel: selectedVariant.label,
+      maxStock: selectedStock,
     });
 
     toast.success(
@@ -547,7 +588,7 @@ export function ProductDetailsClient({
         <ol className="flex items-center flex-wrap gap-2">
           <li>
             <Link
-              href={`/store/${handle}`}
+              href={storeHref("")}
               className="hover:text-stone-900 transition-colors"
             >
               {businessName}
@@ -558,9 +599,9 @@ export function ProductDetailsClient({
             <>
               <li>
                 <Link
-                  href={`/store/${handle}/products?category=${encodeURIComponent(
-                    product.category
-                  )}`}
+                  href={storeHref(
+                    `/products?category=${encodeURIComponent(product.category)}`
+                  )}
                   className="hover:text-stone-900 transition-colors capitalize"
                 >
                   {product.category}
@@ -640,7 +681,7 @@ export function ProductDetailsClient({
               {product.fulfillmentType === "made_to_order" ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-900/90 backdrop-blur-xs text-white text-[11px] font-bold uppercase tracking-wider shadow-sm">
                   <Sparkles size={11} className="text-amber-400" />
-                  Made to Order ({product.leadTimeDays || 3-5}d)
+                  Made to Order ({product.leadTimeDays || "3-5"}d)
                 </span>
               ) : product.fulfillmentType === "demand" ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-900/90 backdrop-blur-xs text-amber-100 text-[11px] font-bold uppercase tracking-wider shadow-sm">

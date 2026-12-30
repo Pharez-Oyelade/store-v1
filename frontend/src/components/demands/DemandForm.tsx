@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
@@ -40,6 +40,7 @@ import { compressImages } from "@/lib/imageCompression";
 import type { CustomRequest, CustomRequestMaterial } from "@/types";
 import toast from "react-hot-toast";
 import PostCreationInvoiceModal from "@/components/dashboard/PostCreationInvoiceModal";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 
 const demandSchema = z.object({
   title: z
@@ -77,7 +78,7 @@ export default function DemandForm({ initialData }: DemandFormProps) {
   const isTailor = Boolean(
     vendor?.user?.isTeamMember && vendor?.user?.role === "tailor",
   );
-  const teamQuery = useTeamSummary();
+  const teamQuery = useTeamSummary({ enabled: !isTailor });
   const tailors = (teamQuery.data?.members || []).filter(
     (m) => m.role === "tailor" && m.isActive,
   );
@@ -159,18 +160,31 @@ export default function DemandForm({ initialData }: DemandFormProps) {
   // Reference images
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  const previewUrlsRef = useRef<string[]>([]);
   const [isCompressing, setIsCompressing] = useState(false);
   const [existingImages, setExistingImages] = useState(
     initialData?.referenceImages || [],
   );
   const [removeImageIds, setRemoveImageIds] = useState<string[]>([]);
 
+  useEffect(() => {
+    previewUrlsRef.current = previewUrls;
+  }, [previewUrls]);
+
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach((url) => {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      });
+    };
+  }, []);
+
   const {
     register,
     handleSubmit,
     setValue,
     watch,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<DemandFormSchema>({
     resolver: zodResolver(demandSchema),
     defaultValues: {
@@ -191,6 +205,58 @@ export default function DemandForm({ initialData }: DemandFormProps) {
       assignedTailor: defaultTailorId,
     },
   });
+
+  useUnsavedChanges(
+    !createdDemand && (isDirty || selectedFiles.length > 0 || removeImageIds.length > 0),
+  );
+
+  const hasDetailsError = Boolean(
+    errors.title ||
+      errors.customerName ||
+      errors.customerPhone ||
+      errors.customerEmail ||
+      errors.category ||
+      errors.source ||
+      errors.description,
+  );
+  const hasPricingError = Boolean(
+    errors.estimatedPrice ||
+      errors.agreedPrice ||
+      errors.depositPaid ||
+      errors.deadline ||
+      errors.assignedTailor ||
+      errors.notes,
+  );
+
+  const onInvalid = (formErrors: FieldErrors<DemandFormSchema>) => {
+    const detailsFields: (keyof DemandFormSchema)[] = [
+      "title",
+      "customerName",
+      "customerPhone",
+      "customerEmail",
+      "category",
+      "source",
+      "description",
+    ];
+    const pricingFields: (keyof DemandFormSchema)[] = [
+      "estimatedPrice",
+      "agreedPrice",
+      "depositPaid",
+      "deadline",
+      "assignedTailor",
+      "notes",
+    ];
+
+    if (detailsFields.some((f) => formErrors[f])) {
+      setActiveTab("details");
+    } else if (pricingFields.some((f) => formErrors[f])) {
+      setActiveTab("pricing");
+    }
+    const firstMsg =
+      Object.values(formErrors)[0]?.message ||
+      "Please check the highlighted fields before submitting.";
+    toast.error(String(firstMsg));
+  };
 
   const handleCustomerSelect = (customerId: string) => {
     setSelectedCustomerId(customerId);
@@ -330,9 +396,8 @@ export default function DemandForm({ initialData }: DemandFormProps) {
     formData.append("measurements", JSON.stringify(measurements));
     formData.append("materials", JSON.stringify(materials));
 
-    // Images (double-check compression before uploading)
-    const finalFiles = await compressImages(selectedFiles);
-    finalFiles.forEach((file) => {
+    // Images (already compressed on selection — avoid double compression)
+    selectedFiles.forEach((file) => {
       formData.append("images", file);
     });
 
@@ -412,7 +477,7 @@ export default function DemandForm({ initialData }: DemandFormProps) {
 
   return (
     <form
-      onSubmit={handleSubmit(onSubmit)}
+      onSubmit={handleSubmit(onSubmit, onInvalid)}
       className="space-y-6 sm:space-y-8 max-w-5xl mx-auto pb-12"
     >
       {/* Navigation Tabs */}
@@ -428,6 +493,12 @@ export default function DemandForm({ initialData }: DemandFormProps) {
         >
           <Scissors size={15} />
           1. Design & Customer
+          {hasDetailsError && (
+            <span
+              className="size-2 rounded-full bg-error-600"
+              title="Has validation errors"
+            />
+          )}
         </button>
 
         <button
@@ -465,6 +536,12 @@ export default function DemandForm({ initialData }: DemandFormProps) {
         >
           <DollarSign size={16} />
           4. Pricing & Deadline
+          {hasPricingError && (
+            <span
+              className="size-2 rounded-full bg-error-600"
+              title="Has validation errors"
+            />
+          )}
         </button>
       </div>
 
@@ -817,23 +894,35 @@ export default function DemandForm({ initialData }: DemandFormProps) {
               <Input
                 label="Estimated Quote (₦)"
                 type="number"
+                min={0}
                 placeholder="0"
                 error={errors.estimatedPrice?.message}
-                {...register("estimatedPrice", { valueAsNumber: true })}
+                {...register("estimatedPrice", {
+                  setValueAs: (v) =>
+                    v === "" || v === null || v === undefined ? 0 : Number(v),
+                })}
               />
               <Input
                 label="Agreed Final Price (₦)"
                 type="number"
+                min={0}
                 placeholder="0"
                 error={errors.agreedPrice?.message}
-                {...register("agreedPrice", { valueAsNumber: true })}
+                {...register("agreedPrice", {
+                  setValueAs: (v) =>
+                    v === "" || v === null || v === undefined ? 0 : Number(v),
+                })}
               />
               <Input
                 label="Deposit Paid (₦)"
                 type="number"
+                min={0}
                 placeholder="0"
                 error={errors.depositPaid?.message}
-                {...register("depositPaid", { valueAsNumber: true })}
+                {...register("depositPaid", {
+                  setValueAs: (v) =>
+                    v === "" || v === null || v === undefined ? 0 : Number(v),
+                })}
               />
             </div>
 

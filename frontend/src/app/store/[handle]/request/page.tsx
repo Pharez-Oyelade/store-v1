@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, use } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import React, { useState, useEffect, useRef, use, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   Scissors,
@@ -18,17 +18,12 @@ import Input from "@/components/ui/Input";
 import Button from "@/components/custom/Button";
 import { apiPost } from "@/lib/api";
 import { compressImages } from "@/lib/imageCompression";
+import { useStorefrontHref } from "@/hooks/useStorefrontHref";
 import toast from "react-hot-toast";
 
-export default function StorefrontBespokeRequestPage({
-  params,
-}: {
-  params: Promise<{ handle: string }>;
-}) {
-  const unwrapped = use(params);
-  const handle = unwrapped.handle;
-  const router = useRouter();
+function StorefrontBespokeRequestContent({ handle }: { handle: string }) {
   const searchParams = useSearchParams();
+  const storeHref = useStorefrontHref(handle);
 
   const preStyleTitle = searchParams.get("styleTitle") || "";
   const preStyleImage = searchParams.get("styleImage") || "";
@@ -61,7 +56,20 @@ export default function StorefrontBespokeRequestPage({
   // Reference images
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
+  const previewsRef = useRef<string[]>([]);
   const [compressing, setCompressing] = useState(false);
+
+  useEffect(() => {
+    previewsRef.current = previews;
+  }, [previews]);
+
+  useEffect(() => {
+    return () => {
+      previewsRef.current.forEach((url) => {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      });
+    };
+  }, []);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
@@ -131,9 +139,8 @@ export default function StorefrontBespokeRequestPage({
       });
       formData.append("measurements", JSON.stringify(filledMeasurements));
 
-      // Ensure images are compressed
-      const finalFiles = await compressImages(files);
-      finalFiles.forEach((file) => {
+      // Files were already compressed when selected — avoid double compression
+      files.forEach((file) => {
         formData.append("images", file);
       });
 
@@ -161,7 +168,7 @@ export default function StorefrontBespokeRequestPage({
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-12">
       <Link
-        href={`/store/${handle}`}
+        href={storeHref("")}
         className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 transition-colors mb-4 sm:mb-6"
       >
         <ArrowLeft size={16} />
@@ -193,7 +200,7 @@ export default function StorefrontBespokeRequestPage({
           )}
 
           <Link
-            href={`/store/${handle}`}
+            href={storeHref("")}
             className="block text-xs text-gray-500 hover:text-gray-700 pt-2"
           >
             Return to Store
@@ -439,5 +446,24 @@ export default function StorefrontBespokeRequestPage({
         </div>
       )}
     </div>
+  );
+}
+
+export default function StorefrontBespokeRequestPage({
+  params,
+}: {
+  params: Promise<{ handle: string }>;
+}) {
+  const unwrapped = use(params);
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-[50vh] flex items-center justify-center p-8">
+          <Loader2 className="size-6 animate-spin text-stone-500" />
+        </div>
+      }
+    >
+      <StorefrontBespokeRequestContent handle={unwrapped.handle} />
+    </Suspense>
   );
 }

@@ -2,12 +2,14 @@
 
 import React from "react";
 import Image from "next/image";
+import { usePathname } from "next/navigation";
 import { Download, X } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { usePWAInstall } from "@/hooks/usePWAInstall";
 import { IOSInstallModal } from "./IOSInstallModal";
 
 export default function PWAInstallBanner() {
+  const pathname = usePathname();
   const {
     isInstallable,
     isInstalled,
@@ -19,7 +21,8 @@ export default function PWAInstallBanner() {
     dismissBanner,
   } = usePWAInstall();
 
-  if (isInstalled) return null;
+  // Only show the Vendra Vendor App install prompt on authenticated dashboard routes (never to storefront shoppers)
+  if (isInstalled || !pathname?.startsWith("/dashboard")) return null;
 
   const handleDismiss = (e: React.MouseEvent) => {
     e.preventDefault();

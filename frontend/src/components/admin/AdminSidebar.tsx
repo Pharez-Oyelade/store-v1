@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
   Store,
@@ -16,9 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useCurrentVendor, useAuthStore } from "@/store/authStore";
-import api from "@/lib/api";
-import toast from "react-hot-toast";
+import { useCurrentVendor } from "@/store/authStore";
+import { useLogout } from "@/hooks/useAuth";
 
 const NAV_ITEMS = [
   { label: "Overview", href: "/admin", icon: LayoutDashboard, exact: true },
@@ -28,11 +27,8 @@ const NAV_ITEMS = [
   { label: "Announcements", href: "/admin/announcements", icon: Megaphone },
 ];
 
-import { useLogout } from "@/hooks/useAuth";
-
 export default function AdminSidebar() {
   const pathname = usePathname();
-  const router = useRouter();
   const vendor = useCurrentVendor();
   const { mutate: logout } = useLogout();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -144,8 +140,9 @@ export default function AdminSidebar() {
         )}
       >
         <button
+          type="button"
           onClick={() => setMobileOpen(false)}
-          className="absolute right-4 top-4 z-50 rounded bg-white/5 p-1 text-white/50 hover:bg-white/10 hover:text-white md:hidden"
+          className="absolute right-4 top-4 z-50 rounded bg-white/5 p-1 text-white/50 hover:bg-white/10 hover:text-white lg:hidden"
           aria-label="Close menu"
         >
           <X className="size-5" />

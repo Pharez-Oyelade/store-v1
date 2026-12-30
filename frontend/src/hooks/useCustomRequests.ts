@@ -114,6 +114,7 @@ export function useUpdateCustomRequest(id: string) {
       ),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: CUSTOM_REQUEST_KEYS.all });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
       queryClient.invalidateQueries({ queryKey: ANALYTICS_KEYS.all });
       queryClient.invalidateQueries({ queryKey: ["vendor-badge-counts"] });
       queryClient.setQueryData(CUSTOM_REQUEST_KEYS.detail(id), updated);

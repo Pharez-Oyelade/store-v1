@@ -17,6 +17,8 @@ import {
   AlertCircle,
   KeyRound,
   Crown,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import {
   useTeamSummary,
@@ -90,9 +92,13 @@ export default function TeamPanel({
   const [phone, setPhone] = useState("");
   const [role, setRole] = useState<"manager" | "tailor" | "sales">("manager");
   const [password, setPassword] = useState("");
+  const [showInvitePassword, setShowInvitePassword] = useState(false);
 
+  const isOwner = !vendor?.user?.isTeamMember;
   const stats = data?.stats;
   const members = data?.members || [];
+  const isUnlimitedSeats =
+    stats?.maxSeats === Infinity || stats?.maxSeats === null;
 
   const handleInviteSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,7 +178,7 @@ export default function TeamPanel({
           <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-4">
             <p className="text-xs font-medium text-gray-500">Plan Seat Capacity</p>
             <p className="text-xl font-bold text-gray-900 mt-1 capitalize">
-              {stats?.maxSeats === Infinity ? "Unlimited" : `${stats?.maxSeats ?? 1} Seats`}
+              {isUnlimitedSeats ? "Unlimited" : `${stats?.maxSeats ?? 1} Seats`}
               <span className="text-xs font-normal text-gray-500 ml-1.5">
                 ({plan.toUpperCase()} Plan)
               </span>
@@ -192,7 +198,7 @@ export default function TeamPanel({
           <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-4">
             <p className="text-xs font-medium text-gray-500">Available Seats</p>
             <p className="text-xl font-bold text-brand-700 mt-1">
-              {stats?.availableSeats === Infinity
+              {isUnlimitedSeats || stats?.availableSeats === null
                 ? "Unlimited"
                 : `${stats?.availableSeats ?? 0} Available`}
             </p>
@@ -200,7 +206,7 @@ export default function TeamPanel({
         </div>
 
         {/* Progress Bar */}
-        {stats && stats.maxSeats !== Infinity && (
+        {stats && !isUnlimitedSeats && typeof stats.maxSeats === "number" && (
           <div className="mt-4 pt-2">
             <div className="flex justify-between text-xs text-gray-500 font-medium mb-1.5">
               <span>Seat Allocation</span>
@@ -327,27 +333,34 @@ export default function TeamPanel({
                 </div>
 
                 <div className="flex items-center gap-2 sm:self-center self-end">
-                  <button
-                    onClick={() => setEditingMember(member)}
-                    className="px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-200 hover:bg-gray-50 rounded-lg transition-colors"
-                  >
-                    Edit Role
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (
-                        confirm(
-                          `Are you sure you want to remove ${member.name} from your workspace? Their seat will become available immediately.`
-                        )
-                      ) {
-                        deleteMutation.mutate(member._id);
-                      }
-                    }}
-                    className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                    title="Remove team member"
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                  {(isOwner || member.role !== "manager") && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingMember(member)}
+                      className="px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-200 hover:bg-gray-50 rounded-lg transition-colors"
+                    >
+                      Edit Role
+                    </button>
+                  )}
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          confirm(
+                            `Are you sure you want to remove ${member.name} from your workspace? Their seat will become available immediately.`
+                          )
+                        ) {
+                          deleteMutation.mutate(member._id);
+                        }
+                      }}
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      title="Remove team member"
+                      aria-label={`Remove ${member.name}`}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -501,13 +514,30 @@ export default function TeamPanel({
                 <label className="block text-xs font-bold text-gray-700 mb-1">
                   Set Initial Password (Optional)
                 </label>
-                <input
-                  type="text"
-                  placeholder="Leave blank to auto-generate a temporary password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 px-3.5 py-2 text-xs focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 font-mono"
-                />
+                <div className="relative">
+                  <input
+                    type={showInvitePassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    placeholder="Leave blank to auto-generate a temporary password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full rounded-xl border border-gray-200 px-3.5 py-2 pr-9 text-xs focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowInvitePassword((v) => !v)}
+                    aria-label={
+                      showInvitePassword ? "Hide password" : "Show password"
+                    }
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  >
+                    {showInvitePassword ? (
+                      <EyeOff size={14} />
+                    ) : (
+                      <Eye size={14} />
+                    )}
+                  </button>
+                </div>
                 <p className="text-[11px] text-gray-400 mt-1">
                   The staff member can log in using their email and this password.
                 </p>
@@ -558,6 +588,7 @@ function EditMemberModal({
   );
   const [isActive, setIsActive] = useState(member.isActive);
   const [newPassword, setNewPassword] = useState("");
+  const [showResetPassword, setShowResetPassword] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -651,13 +682,26 @@ function EditMemberModal({
             <label className="block text-xs font-bold text-gray-700 mb-1">
               Reset Password (Optional)
             </label>
-            <input
-              type="text"
-              placeholder="Enter new password to reset"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full rounded-xl border border-gray-200 px-3.5 py-2 text-xs focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 font-mono"
-            />
+            <div className="relative">
+              <input
+                type={showResetPassword ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Enter new password to reset"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full rounded-xl border border-gray-200 px-3.5 py-2 pr-9 text-xs focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowResetPassword((v) => !v)}
+                aria-label={
+                  showResetPassword ? "Hide password" : "Show password"
+                }
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+              >
+                {showResetPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-4 border-t border-gray-100">

@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import Link from "next/link";
-import { ShieldAlert, ArrowRight, Lock, Home } from "lucide-react";
+import { ShieldAlert, ArrowRight, Lock } from "lucide-react";
 import { useAuthStore } from "@/store/authStore";
 import { isPathAllowedForRole, getRoleHomePath, getFeatureNameForPath } from "@/lib/rbac";
 import toast from "react-hot-toast";
@@ -20,18 +19,18 @@ export default function DashboardRoleGuard({ children }: DashboardRoleGuardProps
   const isInitialized = useAuthStore((s) => s.isInitialized);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
-  const [hasRedirected, setHasRedirected] = useState(false);
+  // Track which unauthorized pathname we already triggered a redirect for (resets naturally on pathname change)
+  const redirectedPathRef = useRef<string | null>(null);
 
-  const userRole = (vendor?.user?.role || vendor?.role || "owner") as string;
-  const isAllowed = isPathAllowedForRole(pathname, userRole);
+  const userRole = (vendor?.user?.role || vendor?.role || "") as string;
+  const isAllowed = userRole ? isPathAllowedForRole(pathname, userRole) : false;
   const featureName = getFeatureNameForPath(pathname);
-  const homePath = getRoleHomePath(userRole);
+  const homePath = getRoleHomePath(userRole || "owner");
+  const isRootDashboard = pathname === "/dashboard";
 
-  // Notify user if they were redirected here from an unauthorized page via middleware
   useEffect(() => {
     const deniedRole = searchParams.get("unauthorized");
     const fromPath = searchParams.get("from");
-    // Only show toast if user attempted to visit a specific forbidden sub-route
     if (deniedRole && (!fromPath || fromPath !== "/dashboard")) {
       toast.error(
         `Access restricted: The '${deniedRole}' role cannot view that section.`,
@@ -40,40 +39,52 @@ export default function DashboardRoleGuard({ children }: DashboardRoleGuardProps
     }
   }, [searchParams]);
 
-  const isRootDashboard = pathname === "/dashboard";
-
-  // If unauthorized during client-side navigation:
-  // 1. Root /dashboard portal: silent instant forward to role workspace home (seamless UX)
-  // 2. Specific unauthorized section (e.g. /dashboard/settings): show access barrier & alert toast
   useEffect(() => {
-    if (isAuthenticated && !isAllowed && !hasRedirected) {
-      setHasRedirected(true);
-      if (isRootDashboard) {
-        router.replace(homePath);
-      } else {
-        toast.error(
-          `Access restricted: '${userRole}' role cannot access ${featureName}.`,
-          { id: "rbac-denied-route", duration: 4000 }
-        );
-        const timer = setTimeout(() => {
-          router.replace(homePath);
-        }, 1200);
-        return () => clearTimeout(timer);
-      }
+    if (!isAuthenticated || !userRole) return;
+    if (isAllowed) {
+      redirectedPathRef.current = null;
+      return;
     }
-  }, [isAuthenticated, isAllowed, hasRedirected, router, homePath, userRole, featureName, isRootDashboard]);
 
-  // While initializing, don't flash anything
+    if (redirectedPathRef.current === pathname) return;
+    redirectedPathRef.current = pathname;
+
+    if (isRootDashboard) {
+      router.replace(homePath);
+    } else {
+      toast.error(
+        `Access restricted: '${userRole}' role cannot access ${featureName}.`,
+        { id: "rbac-denied-route", duration: 4000 }
+      );
+      const timer = setTimeout(() => {
+        router.replace(homePath);
+      }, 1200);
+      return () => clearTimeout(timer);
+    }
+  }, [
+    isAuthenticated,
+    userRole,
+    isAllowed,
+    pathname,
+    router,
+    homePath,
+    featureName,
+    isRootDashboard,
+  ]);
+
+  // Wait for auth hydration before mounting protected child pages & queries (prevents unauthorized flash/403s)
   if (!isInitialized && !vendor) {
-    return <>{children}</>;
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-brand-600 border-t-transparent" />
+      </div>
+    );
   }
 
-  // If root /dashboard for a role without overview permission, render null during instant redirect
   if (isAuthenticated && !isAllowed && isRootDashboard) {
     return null;
   }
 
-  // If the path is not allowed for the user's role, block children completely and show access barrier
   if (isAuthenticated && !isAllowed) {
     return (
       <div className="mx-auto max-w-xl py-20 px-4 text-center space-y-6 animate-in fade-in duration-300">
@@ -84,13 +95,11 @@ export default function DashboardRoleGuard({ children }: DashboardRoleGuardProps
         <div className="space-y-2">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100/70 text-amber-900 border border-amber-200">
             <Lock size={12} />
-            <span className="capitalize">{userRole} Role</span>
+            <span className="capitalize">{userRole || "Restricted"} Role</span>
           </div>
-          <h2 className="text-xl font-bold text-gray-900">
-            Access Restricted
-          </h2>
+          <h2 className="text-xl font-bold text-gray-900">Access Restricted</h2>
           <p className="text-xs text-gray-600 max-w-md mx-auto leading-relaxed">
-            Your team role (<strong>{userRole.toUpperCase()}</strong>) does not have
+            Your team role (<strong>{(userRole || "restricted").toUpperCase()}</strong>) does not have
             permission to access <strong>{featureName}</strong> ({pathname}). Please contact
             your store owner or manager if you require access.
           </p>

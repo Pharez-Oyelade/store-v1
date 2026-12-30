@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import validator from "validator";
 import Invoice from "../models/invoiceModel.js";
 import Vendor from "../models/vendorModel.js";
 import Order from "../models/orderModel.js";
@@ -9,14 +10,17 @@ import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import { initializeTransaction, verifyTransaction, createSubaccount } from "../services/paystack.service.js";
 import { createNotification } from "../services/notification.service.js";
-import { depleteInventory } from "./order.controller.js";
+import { depleteInventory, restoreInventory } from "../services/inventory.service.js";
+import { creditInvoicePayment, fromKobo } from "../services/paymentLedger.service.js";
 import {
   sendOnlinePaymentConfirmationEmail,
   sendManualPaymentProofPromptEmail,
-  sendStorePaymentNotificationEmail,
 } from "../services/email.service.js";
 import { generateInvoicePdf, generateReceiptPdf } from "../services/pdf.service.js";
 import { escapeRegex } from "../utils/escapeRegex.js";
+import { roundNaira, toKobo } from "../utils/money.js";
+import { getPrimaryFrontendUrl } from "../utils/html.js";
+import { parsePagination } from "../utils/pagination.js";
 
 /**
  * Generate a unique access token for public invoice links
@@ -95,34 +99,45 @@ export const createInvoice = asyncHandler(async (req, res) => {
     };
 
     if (items && Array.isArray(items) && items.length > 0) {
+      for (const item of items) {
+        const productRef = item.productId || item.product;
+        if (productRef) {
+          const owned = await Product.exists({ _id: productRef, vendor: req.vendor._id });
+          if (!owned) {
+            return sendError(res, "One or more referenced products do not belong to your store", 400);
+          }
+        }
+      }
       invoiceItems = items.map((item) => {
         const qty = Math.max(1, Number(item.quantity) || 1);
-        const price = Math.max(0, Number(item.unitPrice) || 0);
+        const price = roundNaira(Math.max(0, Number(item.unitPrice) || 0));
         return {
-          product: item.product || null,
+          product: item.productId || item.product || null,
           description: item.description?.trim() || "Item",
           variantLabel: item.variantLabel?.trim() || "",
           quantity: qty,
           unitPrice: price,
-          subtotal: qty * price,
+          subtotal: roundNaira(qty * price),
         };
       });
-      invoiceTotal = totalAmount !== undefined ? Math.max(0, Number(totalAmount)) : invoiceItems.reduce((acc, i) => acc + i.subtotal, 0);
+      invoiceTotal = roundNaira(invoiceItems.reduce((acc, i) => acc + i.subtotal, 0));
     } else {
       invoiceItems = linkedOrder.items.map((item) => ({
         product: item.product || null,
         description: item.productName || "Product",
         variantLabel: item.variantLabel || "",
         quantity: item.quantity || 1,
-        unitPrice: item.price || 0,
-        subtotal: (item.price || 0) * (item.quantity || 1),
+        unitPrice: roundNaira(item.price || 0),
+        subtotal: roundNaira((item.price || 0) * (item.quantity || 1)),
       }));
-      invoiceTotal = totalAmount !== undefined ? Math.max(0, Number(totalAmount)) : (linkedOrder.totalAmount || 0);
+      invoiceTotal = roundNaira(linkedOrder.totalAmount || 0);
     }
 
     // Prior payment already paid outside the invoice
-    priorPaidAmount = initialPaid !== undefined ? Math.max(0, Number(initialPaid)) : (linkedOrder.depositPaid || 0);
-    invoiceDeposit = depositRequired !== undefined ? Math.max(0, Number(depositRequired)) : 0;
+    priorPaidAmount = roundNaira(
+      initialPaid !== undefined ? Math.max(0, Number(initialPaid)) : (linkedOrder.depositPaid || 0)
+    );
+    invoiceDeposit = roundNaira(depositRequired !== undefined ? Math.max(0, Number(depositRequired)) : 0);
 
     if (priorPaidAmount > 0) {
       initialPayments.push({
@@ -134,19 +149,6 @@ export const createInvoice = asyncHandler(async (req, res) => {
         notes: "Prior deposit / payment recorded on linked order prior to invoice generation",
         paidAt: linkedOrder.createdAt || new Date(),
       });
-    }
-
-    // Synchronize linked Order depositPaid and balanceOwed
-    if (priorPaidAmount > (linkedOrder.depositPaid || 0)) {
-      linkedOrder.depositPaid = priorPaidAmount;
-      if (linkedOrder.depositPaid >= linkedOrder.totalAmount && linkedOrder.status === "pending") {
-        linkedOrder.status = "confirmed";
-        if (!linkedOrder.stockDepleted) {
-          await depleteInventory(linkedOrder);
-          linkedOrder.stockDepleted = true;
-        }
-      }
-      await linkedOrder.save();
     }
   }
   // 2. If generated from an existing Custom Bespoke Request / Demand
@@ -186,31 +188,33 @@ export const createInvoice = asyncHandler(async (req, res) => {
     if (items && Array.isArray(items) && items.length > 0) {
       invoiceItems = items.map((item) => {
         const qty = Math.max(1, Number(item.quantity) || 1);
-        const price = Math.max(0, Number(item.unitPrice) || 0);
+        const price = roundNaira(Math.max(0, Number(item.unitPrice) || 0));
         return {
           description: item.description?.trim() || "Item",
           variantLabel: item.variantLabel?.trim() || "",
           quantity: qty,
           unitPrice: price,
-          subtotal: qty * price,
+          subtotal: roundNaira(qty * price),
         };
       });
-      invoiceTotal = totalAmount !== undefined ? Math.max(0, Number(totalAmount)) : invoiceItems.reduce((acc, i) => acc + i.subtotal, 0);
+      invoiceTotal = roundNaira(invoiceItems.reduce((acc, i) => acc + i.subtotal, 0));
     } else {
       invoiceItems = [
         {
           description: `Bespoke Tailoring: ${linkedCustomRequest.title || "Custom Garment"}`,
           variantLabel: linkedCustomRequest.category ? `Category: ${linkedCustomRequest.category}` : "Bespoke Garment",
           quantity: 1,
-          unitPrice: bespokePrice,
-          subtotal: bespokePrice,
+          unitPrice: roundNaira(bespokePrice),
+          subtotal: roundNaira(bespokePrice),
         },
       ];
-      invoiceTotal = totalAmount !== undefined ? Math.max(0, Number(totalAmount)) : bespokePrice;
+      invoiceTotal = roundNaira(bespokePrice);
     }
 
-    priorPaidAmount = initialPaid !== undefined ? Math.max(0, Number(initialPaid)) : (linkedCustomRequest.depositPaid || 0);
-    invoiceDeposit = depositRequired !== undefined ? Math.max(0, Number(depositRequired)) : 0;
+    priorPaidAmount = roundNaira(
+      initialPaid !== undefined ? Math.max(0, Number(initialPaid)) : (linkedCustomRequest.depositPaid || 0)
+    );
+    invoiceDeposit = roundNaira(depositRequired !== undefined ? Math.max(0, Number(depositRequired)) : 0);
 
     if (priorPaidAmount > 0) {
       initialPayments.push({
@@ -222,15 +226,6 @@ export const createInvoice = asyncHandler(async (req, res) => {
         notes: "Prior deposit recorded on bespoke tailoring demand prior to invoice generation",
         paidAt: linkedCustomRequest.createdAt || new Date(),
       });
-    }
-
-    // Synchronize linked CustomRequest depositPaid and balanceOwed
-    if (priorPaidAmount > (linkedCustomRequest.depositPaid || 0)) {
-      linkedCustomRequest.depositPaid = priorPaidAmount;
-      if (linkedCustomRequest.depositPaid >= bespokePrice && linkedCustomRequest.status === "quoted") {
-        linkedCustomRequest.status = "confirmed";
-      }
-      await linkedCustomRequest.save();
     }
   }
   // 3. Custom Line Items from merchant scratch
@@ -260,18 +255,21 @@ export const createInvoice = asyncHandler(async (req, res) => {
           vendor: req.vendor._id,
         });
 
-        if (prod) {
-          const variant =
-            prod.variants.find((v) => v.label === item.variantLabel) ||
-            prod.variants[0];
+        if (!prod) {
+          return sendError(res, "One or more referenced products were not found in your store", 400);
+        }
 
-          if (variant && variant.quantity < qty) {
-            return sendError(
-              res,
-              `Insufficient stock for "${prod.name}" (${variant.label || "Default"}). Available: ${variant.quantity}, Requested: ${qty}`,
-              400,
-            );
-          }
+        const isReadyToWear = !prod.fulfillmentType || prod.fulfillmentType === "ready_to_wear";
+        const variant =
+          prod.variants.find((v) => v.label === item.variantLabel) ||
+          prod.variants[0];
+
+        if (isReadyToWear && variant && variant.quantity < qty) {
+          return sendError(
+            res,
+            `Insufficient stock for "${prod.name}" (${variant.label || "Default"}). Available: ${variant.quantity}, Requested: ${qty}`,
+            400,
+          );
         }
       }
     }
@@ -285,24 +283,21 @@ export const createInvoice = asyncHandler(async (req, res) => {
 
     invoiceItems = items.map((item) => {
       const qty = Math.max(1, Number(item.quantity) || 1);
-      const price = Math.max(0, Number(item.unitPrice) || 0);
+      const price = roundNaira(Math.max(0, Number(item.unitPrice) || 0));
       return {
         product: item.productId || item.product || null,
         description: item.description.trim(),
         variantLabel: item.variantLabel?.trim() || "",
         quantity: qty,
         unitPrice: price,
-        subtotal: qty * price,
+        subtotal: roundNaira(qty * price),
       };
     });
 
-    invoiceTotal =
-      totalAmount !== undefined
-        ? Math.max(0, Number(totalAmount))
-        : invoiceItems.reduce((acc, i) => acc + i.subtotal, 0);
+    invoiceTotal = roundNaira(invoiceItems.reduce((acc, i) => acc + i.subtotal, 0));
 
-    priorPaidAmount = Math.max(0, Number(initialPaid || 0));
-    invoiceDeposit = depositRequired !== undefined ? Math.max(0, Number(depositRequired)) : 0;
+    priorPaidAmount = roundNaira(Math.max(0, Number(initialPaid || 0)));
+    invoiceDeposit = roundNaira(depositRequired !== undefined ? Math.max(0, Number(depositRequired)) : 0);
 
     if (priorPaidAmount > 0) {
       initialPayments.push({
@@ -477,6 +472,9 @@ export const createInvoice = asyncHandler(async (req, res) => {
         attempts++;
         if (attempts >= 3) {
           if (newlyCreatedOrder) {
+            if (newlyCreatedOrder.stockDepleted) {
+              await restoreInventory(newlyCreatedOrder).catch(() => {});
+            }
             await Order.findByIdAndDelete(newlyCreatedOrder._id).catch(() => {});
           }
           throw createErr;
@@ -484,10 +482,37 @@ export const createInvoice = asyncHandler(async (req, res) => {
         continue;
       }
       if (newlyCreatedOrder) {
+        if (newlyCreatedOrder.stockDepleted) {
+          await restoreInventory(newlyCreatedOrder).catch(() => {});
+        }
         await Order.findByIdAndDelete(newlyCreatedOrder._id).catch(() => {});
       }
       throw createErr;
     }
+  }
+
+  // Sync pre-existing linked Order or CustomRequest ONLY AFTER Invoice is persisted
+  if (orderId && linkedOrder && priorPaidAmount > (linkedOrder.depositPaid || 0)) {
+    linkedOrder.depositPaid = priorPaidAmount;
+    if (linkedOrder.depositPaid >= linkedOrder.totalAmount && linkedOrder.status === "pending") {
+      linkedOrder.status = "confirmed";
+      if (!linkedOrder.stockDepleted) {
+        try {
+          await depleteInventory(linkedOrder);
+          linkedOrder.stockDepleted = true;
+        } catch (invErr) {
+          console.warn("[Invoice] Linked order stock depletion warning:", invErr.message);
+        }
+      }
+    }
+    await linkedOrder.save();
+  } else if (customRequestId && linkedCustomRequest && priorPaidAmount > (linkedCustomRequest.depositPaid || 0)) {
+    const bespokePrice = linkedCustomRequest.agreedPrice || linkedCustomRequest.estimatedPrice || 0;
+    linkedCustomRequest.depositPaid = priorPaidAmount;
+    if (linkedCustomRequest.depositPaid >= bespokePrice && linkedCustomRequest.status === "quoted") {
+      linkedCustomRequest.status = "confirmed";
+    }
+    await linkedCustomRequest.save();
   }
 
   return sendSuccess(res, invoice, "Invoice created successfully", 201);
@@ -495,7 +520,12 @@ export const createInvoice = asyncHandler(async (req, res) => {
 
 /* ── GET /api/invoices ──────────────────────────────────────────── */
 export const getInvoices = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 20, status, search } = req.query;
+  const { status, search } = req.query;
+  const { page, limit, skip } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 100,
+  });
 
   const query = { vendor: req.vendor._id };
 
@@ -520,14 +550,13 @@ export const getInvoices = asyncHandler(async (req, res) => {
     ];
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
   const [invoices, total] = await Promise.all([
     Invoice.find(query)
       .sort({ createdAt: -1 })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limit)
       .populate("order", "status totalAmount depositPaid")
-      .populate("customRequest", "status agreedValue depositPaid"),
+      .populate("customRequest", "status agreedPrice depositPaid"),
     Invoice.countDocuments(query),
   ]);
 
@@ -556,10 +585,11 @@ export const getInvoices = asyncHandler(async (req, res) => {
     invoices,
     metrics,
     pagination: {
-      page: Number(page),
-      limit: Number(limit),
+      page,
+      limit,
       total,
-      pages: Math.ceil(total / Number(limit)),
+      pages: Math.max(1, Math.ceil(total / limit)),
+      totalPages: Math.max(1, Math.ceil(total / limit)),
     },
   });
 });
@@ -596,12 +626,21 @@ export const getPublicInvoiceByToken = asyncHandler(async (req, res) => {
   const invoiceObj = invoice.toObject();
   invoiceObj.allowOnlinePayment = isOnlinePaymentEnabled;
 
+  // Strip internal payout identifiers (subaccount code & bank code) from public response
+  if (invoiceObj.vendor?.payoutAccount) {
+    invoiceObj.vendor.payoutAccount = {
+      bankName: invoiceObj.vendor.payoutAccount.bankName || "",
+      accountNumber: invoiceObj.vendor.payoutAccount.accountNumber || "",
+      accountName: invoiceObj.vendor.payoutAccount.accountName || "",
+      isVerified: Boolean(invoiceObj.vendor.payoutAccount.isVerified),
+    };
+  }
+
   return sendSuccess(res, invoiceObj);
 });
 
 /* ── POST /api/invoices/public/:token/pay ───────────────────────── */
 export const initializeInvoicePayment = asyncHandler(async (req, res) => {
-  // Feature flag check: gate online payments until Paystack live subaccount clearance
   if (process.env.ENABLE_INVOICE_ONLINE_PAYMENT !== "true") {
     return sendError(
       res,
@@ -626,16 +665,30 @@ export const initializeInvoicePayment = asyncHandler(async (req, res) => {
     return sendError(res, "This invoice has been cancelled", 400);
   }
 
-  // Determine payment amount (in Naira)
-  let payAmount = Number(amount);
-  if (!payAmount || payAmount <= 0) {
-    // If no amount specified, default to balance due
-    payAmount = invoice.balanceDue;
+  if (email && !validator.isEmail(String(email).trim())) {
+    return sendError(res, "Please provide a valid email address", 400);
   }
-  // Clamp to remaining balance
-  payAmount = Math.min(payAmount, invoice.balanceDue);
 
-  const amountInKobo = Math.round(payAmount * 100);
+  // Determine payment amount (in Naira); reject explicitly invalid/negative values
+  let payAmount;
+  if (amount === undefined || amount === null || amount === "") {
+    payAmount = roundNaira(invoice.balanceDue);
+  } else {
+    const parsed = Number(amount);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return sendError(res, "Payment amount must be greater than zero", 400);
+    }
+    if (parsed > roundNaira(invoice.balanceDue + 0.01)) {
+      return sendError(
+        res,
+        `Payment amount cannot exceed remaining balance of ₦${invoice.balanceDue.toLocaleString("en-NG")}`,
+        400
+      );
+    }
+    payAmount = roundNaira(Math.min(parsed, invoice.balanceDue));
+  }
+
+  const amountInKobo = toKobo(payAmount);
 
   const sanitizeLocalPart = (str) =>
     (str || "").toLowerCase().replace(/[^a-z0-9]/g, "") || "customer";
@@ -645,10 +698,7 @@ export const initializeInvoicePayment = asyncHandler(async (req, res) => {
     invoice.customerSnapshot?.email ||
     `${sanitizeLocalPart(invoice.customerSnapshot?.name)}@tryvendra.ng`;
 
-  const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000")
-    .split(",")[0]
-    .trim()
-    .replace(/\/$/, "");
+  const frontendUrl = getPrimaryFrontendUrl();
 
   const payload = {
     email: customerEmail,
@@ -745,7 +795,8 @@ export const submitManualPaymentProof = asyncHandler(async (req, res) => {
   const { token } = req.params;
   const { amount, bankSenderName, reference, notes } = req.body;
 
-  if (!amount || Number(amount) <= 0) {
+  const proofAmount = roundNaira(amount);
+  if (!Number.isFinite(proofAmount) || proofAmount <= 0) {
     return sendError(res, "Please provide a valid transfer amount", 400);
   }
 
@@ -758,8 +809,20 @@ export const submitManualPaymentProof = asyncHandler(async (req, res) => {
     return sendError(res, "This invoice has been cancelled and cannot accept payments", 400);
   }
 
+  if (invoice.status === "paid" || invoice.balanceDue <= 0) {
+    return sendError(res, "This invoice is already paid in full", 400);
+  }
+
+  if (proofAmount > roundNaira(invoice.balanceDue + 0.01)) {
+    return sendError(
+      res,
+      `Transfer amount (₦${proofAmount.toLocaleString("en-NG")}) exceeds remaining balance (₦${invoice.balanceDue.toLocaleString("en-NG")})`,
+      400
+    );
+  }
+
   invoice.manualPaymentProofs.push({
-    amount: Number(amount),
+    amount: proofAmount,
     bankSenderName: bankSenderName?.trim() || "",
     reference: reference?.trim() || "",
     notes: notes?.trim() || "",
@@ -769,11 +832,10 @@ export const submitManualPaymentProof = asyncHandler(async (req, res) => {
 
   await invoice.save();
 
-  // L10: Create in-app notification for the merchant
   try {
     await createNotification(invoice.vendor, {
       title: "New Payment Proof Uploaded",
-      message: `Customer ${invoice.customerSnapshot?.name || "Customer"} submitted a payment proof of ₦${Number(amount).toLocaleString()} for Invoice #${invoice.invoiceNumber}. Please verify.`,
+      message: `Customer ${invoice.customerSnapshot?.name || "Customer"} submitted a payment proof of ₦${proofAmount.toLocaleString("en-NG")} for Invoice #${invoice.invoiceNumber}. Please verify.`,
       type: "payment",
       actionUrl: `/dashboard/invoices/${invoice._id}`,
     });
@@ -781,16 +843,15 @@ export const submitManualPaymentProof = asyncHandler(async (req, res) => {
     console.error("[Payment Proof In-App Notification Error]", notifErr.message);
   }
 
-  // L10: Send email prompt to merchant to review payment proof
   try {
     const vendor = await Vendor.findById(invoice.vendor);
     if (vendor?.email) {
-      const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000").split(",")[0].trim().replace(/\/$/, "");
+      const frontendUrl = getPrimaryFrontendUrl();
       await sendManualPaymentProofPromptEmail(vendor.email, {
         vendorName: vendor.businessName || "Merchant",
         invoiceNumber: invoice.invoiceNumber,
         customerName: invoice.customerSnapshot?.name || "Customer",
-        amount: Number(amount),
+        amount: proofAmount,
         senderName: bankSenderName?.trim() || "",
         reference: reference?.trim() || "",
         reviewUrl: `${frontendUrl}/dashboard/invoices/${invoice._id}`,
@@ -810,95 +871,36 @@ export const submitManualPaymentProof = asyncHandler(async (req, res) => {
 /* ── PATCH /api/invoices/:id/manual-payment ─────────────────────── */
 export const recordManualPayment = asyncHandler(async (req, res) => {
   const { amount, channel = "cash", notes } = req.body;
+  const payAmount = roundNaira(amount);
 
-  if (!amount || Number(amount) <= 0) {
+  if (!Number.isFinite(payAmount) || payAmount <= 0) {
     return sendError(res, "Valid payment amount is required", 400);
   }
 
-  const invoice = await Invoice.findOne({
-    _id: req.params.id,
-    vendor: req.vendor._id,
-  });
+  const paymentRef = `MANUAL-${Date.now()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
 
-  if (!invoice) {
-    return sendError(res, "Invoice not found", 404);
-  }
-
-  if (invoice.status === "cancelled") {
-    return sendError(res, "Cannot record payment on a cancelled invoice", 400);
-  }
-
-  const payAmount = Number(amount);
-  const paymentRef = `MANUAL-${Date.now()}`;
-
-  invoice.paymentHistory.push({
+  const { invoice } = await creditInvoicePayment({
+    invoiceId: req.params.id,
+    expectedVendorId: req.vendor._id,
     reference: paymentRef,
-    amount: payAmount,
+    amountNaira: payAmount,
     channel,
     paidAt: new Date(),
     verifiedBy: "vendor_manual",
-    status: "success",
     notes: notes?.trim() || "Manual payment recorded by vendor",
+    useGlobalLedger: false,
+    sendNotifications: true,
   });
 
-  invoice.totalPaid += payAmount;
-  await invoice.save();
-
-  // Synchronize linked Order or CustomRequest
-  if (invoice.order) {
-    const order = await Order.findById(invoice.order);
-    if (order) {
-      order.depositPaid += payAmount;
-      const remainingBalance = order.totalAmount - order.depositPaid;
-      if (remainingBalance <= 0 && order.status === "pending") {
-        order.status = "confirmed";
-        if (!order.stockDepleted) {
-          await depleteInventory(order);
-          order.stockDepleted = true;
-        }
-      }
-      await order.save();
-    }
-  } else if (invoice.customRequest) {
-    const demand = await CustomRequest.findById(invoice.customRequest);
-    if (demand) {
-      demand.depositPaid += payAmount;
-      const targetPrice = demand.agreedPrice > 0 ? demand.agreedPrice : demand.estimatedPrice;
-      const remainingBalance = targetPrice - demand.depositPaid;
-      if (remainingBalance <= 0 && targetPrice > 0 && demand.status === "quoted") {
-        demand.status = "confirmed";
-      }
-      await demand.save();
-    }
-  }
-
-  // L7: Populate order and customRequest so returned payload matches getInvoiceById structure
   await invoice.populate("order");
   await invoice.populate("customRequest");
 
-  // L10: Send receipt email to customer if email is available
-  try {
-    const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000").split(",")[0].trim().replace(/\/$/, "");
-    if (invoice.customerSnapshot?.email) {
-      await sendOnlinePaymentConfirmationEmail(invoice.customerSnapshot.email, {
-        customerName: invoice.customerSnapshot?.name || "Customer",
-        invoiceNumber: invoice.invoiceNumber,
-        amountPaid: payAmount,
-        balanceRemaining: invoice.balanceDue,
-        storeName: req.vendor.businessName || "Vendra Store",
-        viewUrl: `${frontendUrl}/i/${invoice.accessToken}`,
-      });
-    }
-  } catch (receiptErr) {
-    console.error("[Manual Payment Receipt Error]", receiptErr.message);
-  }
-
-  return sendSuccess(res, invoice, `Recorded ₦${payAmount.toLocaleString()} payment successfully`);
+  return sendSuccess(res, invoice, `Recorded ₦${payAmount.toLocaleString("en-NG")} payment successfully`);
 });
 
 /* ── PATCH /api/invoices/:id/verify-proof ───────────────────────── */
 export const verifyManualPaymentProof = asyncHandler(async (req, res) => {
-  const { proofId, action } = req.body; // action: "approve" | "reject"
+  const { proofId, action } = req.body;
 
   if (!["approve", "reject"].includes(action)) {
     return sendError(res, "Action must be 'approve' or 'reject'", 400);
@@ -926,80 +928,58 @@ export const verifyManualPaymentProof = asyncHandler(async (req, res) => {
     return sendError(res, `Proof has already been ${proof.status}`, 400);
   }
 
-  proof.status = action === "approve" ? "approved" : "rejected";
-  proof.reviewedAt = new Date();
-
   if (action === "approve") {
-    // Credit payment into invoice payment history
-    invoice.paymentHistory.push({
-      reference: proof.reference || `PROOF-${proof._id}`,
-      amount: proof.amount,
+    const proofRef = proof.reference || `PROOF-${proof._id}`;
+    // Credit atomically first (checks balanceDue / prevents overpayment)
+    const { invoice: credited } = await creditInvoicePayment({
+      invoiceId: invoice._id,
+      expectedVendorId: req.vendor._id,
+      reference: proofRef,
+      amountNaira: proof.amount,
       channel: "manual_transfer",
       paidAt: proof.submittedAt || new Date(),
       verifiedBy: "vendor_manual",
-      status: "success",
       notes: `Bank Transfer verified from ${proof.bankSenderName || "Customer"}`,
+      useGlobalLedger: false,
+      sendNotifications: false,
     });
 
-    invoice.totalPaid += proof.amount;
+    const creditedProof = credited.manualPaymentProofs.id(proofId);
+    if (creditedProof) {
+      creditedProof.status = "approved";
+      creditedProof.reviewedAt = new Date();
+      await credited.save();
+    }
 
-    // Sync linked Order or CustomRequest
-    if (invoice.order) {
-      const order = await Order.findById(invoice.order);
-      if (order) {
-        order.depositPaid += proof.amount;
-        const remainingBalance = order.totalAmount - order.depositPaid;
-        if (remainingBalance <= 0 && order.status === "pending") {
-          order.status = "confirmed";
-          if (!order.stockDepleted) {
-            await depleteInventory(order);
-            order.stockDepleted = true;
-          }
-        }
-        await order.save();
-      }
-    } else if (invoice.customRequest) {
-      const demand = await CustomRequest.findById(invoice.customRequest);
-      if (demand) {
-        demand.depositPaid += proof.amount;
-        const targetPrice = demand.agreedPrice > 0 ? demand.agreedPrice : demand.estimatedPrice;
-        const remainingBalance = targetPrice - demand.depositPaid;
-        if (remainingBalance <= 0 && targetPrice > 0 && demand.status === "quoted") {
-          demand.status = "confirmed";
-        }
-        await demand.save();
+    await credited.populate("order");
+    await credited.populate("customRequest");
+
+    if (credited.customerSnapshot?.email) {
+      try {
+        const frontendUrl = getPrimaryFrontendUrl();
+        await sendOnlinePaymentConfirmationEmail(credited.customerSnapshot.email, {
+          customerName: credited.customerSnapshot?.name || "Customer",
+          invoiceNumber: credited.invoiceNumber,
+          amountPaid: proof.amount,
+          balanceRemaining: credited.balanceDue,
+          storeName: req.vendor.businessName || "Vendra Store",
+          viewUrl: `${frontendUrl}/i/${credited.accessToken}`,
+        });
+      } catch (receiptErr) {
+        console.error("[Proof Approval Receipt Error]", receiptErr.message);
       }
     }
+
+    return sendSuccess(res, credited, "Payment proof approved and balance updated");
   }
 
+  proof.status = "rejected";
+  proof.reviewedAt = new Date();
   await invoice.save();
-
-  // L7: Populate order and customRequest so returned payload matches getInvoiceById structure
   await invoice.populate("order");
   await invoice.populate("customRequest");
 
-  // L10: Send receipt email to customer if approved and email is available
-  if (action === "approve" && invoice.customerSnapshot?.email) {
-    try {
-      const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000").split(",")[0].trim().replace(/\/$/, "");
-      await sendOnlinePaymentConfirmationEmail(invoice.customerSnapshot.email, {
-        customerName: invoice.customerSnapshot?.name || "Customer",
-        invoiceNumber: invoice.invoiceNumber,
-        amountPaid: proof.amount,
-        balanceRemaining: invoice.balanceDue,
-        storeName: req.vendor.businessName || "Vendra Store",
-        viewUrl: `${frontendUrl}/i/${invoice.accessToken}`,
-      });
-    } catch (receiptErr) {
-      console.error("[Proof Approval Receipt Error]", receiptErr.message);
-    }
-  }
-
-  return sendSuccess(
-    res,
-    invoice,
-    `Payment proof ${action === "approve" ? "approved and balance updated" : "rejected"}`
-  );
+  return sendSuccess(res, invoice, "Payment proof rejected");
 });
 
 /* ── PATCH /api/invoices/:id/cancel ─────────────────────────────── */
@@ -1041,7 +1021,6 @@ export const verifyInvoicePayment = asyncHandler(async (req, res) => {
     return sendError(res, "Cannot process payment on a cancelled invoice", 400);
   }
 
-  // Idempotency check: if payment with this reference is already recorded
   const existingPayment = invoice.paymentHistory?.find(
     (p) => p.reference === reference
   );
@@ -1049,7 +1028,6 @@ export const verifyInvoicePayment = asyncHandler(async (req, res) => {
     return sendSuccess(res, invoice, "Payment already recorded");
   }
 
-  // Verify transaction with Paystack API
   const paymentData = await verifyTransaction(reference);
   if (!paymentData || paymentData.status !== "success") {
     return sendError(
@@ -1059,95 +1037,38 @@ export const verifyInvoicePayment = asyncHandler(async (req, res) => {
     );
   }
 
-  const paidNaira = Number(paymentData.amount) / 100;
+  const currency = String(paymentData.currency || "NGN").toUpperCase();
+  if (currency !== "NGN") {
+    return sendError(res, `Unsupported payment currency: ${currency}`, 400);
+  }
 
-  invoice.paymentHistory.push({
+  // Strictly bind Paystack transaction metadata to this exact invoice to prevent cross-invoice replay
+  const metaInvoiceId = paymentData.metadata?.invoiceId;
+  if (!metaInvoiceId || metaInvoiceId.toString() !== invoice._id.toString()) {
+    return sendError(res, "Transaction reference does not match this invoice", 403);
+  }
+
+  const paidNaira = fromKobo(paymentData.amount);
+
+  const { invoice: updatedInvoice, alreadyProcessed } = await creditInvoicePayment({
+    invoiceId: invoice._id,
     reference: paymentData.reference,
-    amount: paidNaira,
+    amountNaira: paidNaira,
     channel: paymentData.channel || "card",
     paidAt: paymentData.paid_at ? new Date(paymentData.paid_at) : new Date(),
     verifiedBy: "paystack",
-    status: "success",
     notes: `Online checkout via ${paymentData.channel || "card"}`,
+    useGlobalLedger: true,
+    sendNotifications: true,
   });
 
-  invoice.totalPaid += paidNaira;
-  await invoice.save();
-
-  // Sync linked Order
-  if (invoice.order) {
-    const order = await Order.findById(invoice.order);
-    if (order) {
-      order.depositPaid += paidNaira;
-      const remainingBalance = order.totalAmount - order.depositPaid;
-      if (remainingBalance <= 0 && order.status === "pending") {
-        order.status = "confirmed";
-        if (!order.stockDepleted) {
-          await depleteInventory(order);
-          order.stockDepleted = true;
-        }
-      }
-      await order.save();
-    }
-  } else if (invoice.customRequest) {
-    const demand = await CustomRequest.findById(invoice.customRequest);
-    if (demand) {
-      demand.depositPaid += paidNaira;
-      const targetPrice = demand.agreedPrice > 0 ? demand.agreedPrice : demand.estimatedPrice;
-      const remainingBalance = targetPrice - demand.depositPaid;
-      if (remainingBalance <= 0 && targetPrice > 0 && demand.status === "quoted") {
-        demand.status = "confirmed";
-      }
-      await demand.save();
-    }
-  }
-
-  // Create notification for vendor
-  try {
-    await createNotification(invoice.vendor._id || invoice.vendor, {
-      title: "Invoice Payment Received",
-      message: `Payment of ₦${paidNaira.toLocaleString()} received for Invoice #${invoice.invoiceNumber}.`,
-      type: "payment",
-      actionUrl: `/dashboard/invoices/${invoice._id}`,
-    });
-  } catch (notifErr) {
-    console.error("[Notification Error]", notifErr.message);
-  }
-
-  // L10: Send payment confirmation receipt email to customer and vendor
-  try {
-    const frontendUrl = (process.env.FRONTEND_URL || "http://localhost:3000").split(",")[0].trim().replace(/\/$/, "");
-    const vendorObj = invoice.vendor;
-    const customerEmail = invoice.customerSnapshot?.email;
-    const viewUrl = `${frontendUrl}/i/${invoice.accessToken}`;
-
-    if (customerEmail) {
-      await sendOnlinePaymentConfirmationEmail(customerEmail, {
-        customerName: invoice.customerSnapshot?.name || "Customer",
-        invoiceNumber: invoice.invoiceNumber,
-        amountPaid: paidNaira,
-        balanceRemaining: invoice.balanceDue,
-        storeName: vendorObj?.businessName || "Vendra Store",
-        viewUrl,
-      });
-    }
-
-    if (vendorObj?.email) {
-      await sendStorePaymentNotificationEmail(vendorObj.email, {
-        vendorName: vendorObj.businessName || "Merchant",
-        invoiceNumber: invoice.invoiceNumber,
-        customerName: invoice.customerSnapshot?.name || "Customer",
-        amountPaid: paidNaira,
-        balanceRemaining: invoice.balanceDue,
-        channel: paymentData.channel || "Paystack Online",
-        viewUrl: `${frontendUrl}/dashboard/invoices/${invoice._id}`,
-      });
-    }
-  } catch (emailErr) {
-    console.error("[Email Receipt Error]", emailErr.message);
-  }
-
-  return sendSuccess(res, invoice, "Payment verified and invoice updated successfully");
+  return sendSuccess(
+    res,
+    updatedInvoice,
+    alreadyProcessed
+      ? "Payment already recorded"
+      : "Payment verified and invoice updated successfully"
+  );
 });
 
 /* ── GET /api/invoices/:id/pdf (Protected Vendor Download) ───────── */
@@ -1161,7 +1082,7 @@ export const downloadInvoicePdf = asyncHandler(async (req, res) => {
     return sendError(res, "Invoice not found", 404);
   }
 
-  const vendor = await Vendor.findById(req.vendor._id);
+  const vendor = (await Vendor.findById(req.vendor._id)) || {};
   const pdfBuffer = await generateInvoicePdf(invoice, vendor);
 
   res.setHeader("Content-Type", "application/pdf");
@@ -1192,12 +1113,14 @@ export const downloadReceiptPdf = asyncHandler(async (req, res) => {
   let selectedPayment = null;
   if (req.query.paymentId) {
     selectedPayment = invoice.paymentHistory?.id(req.query.paymentId);
+    if (!selectedPayment) {
+      return sendError(res, "Specified payment record not found on this invoice", 404);
+    }
   } else if (invoice.paymentHistory?.length > 0) {
-    // Select latest payment by default
     selectedPayment = invoice.paymentHistory[invoice.paymentHistory.length - 1];
   }
 
-  const vendor = await Vendor.findById(req.vendor._id);
+  const vendor = (await Vendor.findById(req.vendor._id)) || {};
   const pdfBuffer = await generateReceiptPdf(invoice, vendor, selectedPayment);
 
   res.setHeader("Content-Type", "application/pdf");
@@ -1222,7 +1145,7 @@ export const downloadPublicInvoicePdf = asyncHandler(async (req, res) => {
     return sendError(res, "This invoice has been cancelled", 400);
   }
 
-  const vendor = await Vendor.findById(invoice.vendor);
+  const vendor = (await Vendor.findById(invoice.vendor)) || {};
   const pdfBuffer = await generateInvoicePdf(invoice, vendor);
 
   res.setHeader("Content-Type", "application/pdf");
@@ -1250,12 +1173,14 @@ export const downloadPublicReceiptPdf = asyncHandler(async (req, res) => {
   let selectedPayment = null;
   if (req.query.paymentId) {
     selectedPayment = invoice.paymentHistory?.id(req.query.paymentId);
+    if (!selectedPayment) {
+      return sendError(res, "Specified payment record not found on this invoice", 404);
+    }
   } else if (invoice.paymentHistory?.length > 0) {
-    // Select latest payment by default
     selectedPayment = invoice.paymentHistory[invoice.paymentHistory.length - 1];
   }
 
-  const vendor = await Vendor.findById(invoice.vendor);
+  const vendor = (await Vendor.findById(invoice.vendor)) || {};
   const pdfBuffer = await generateReceiptPdf(invoice, vendor, selectedPayment);
 
   res.setHeader("Content-Type", "application/pdf");

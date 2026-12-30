@@ -13,12 +13,18 @@ import { validate } from "../validators/auth.validators.js";
 
 const customerRouter = Router();
 
-// All customer routes require authentication and role check (sales, manager, owner)
-customerRouter.use(protect, requireRole("owner", "manager", "sales"), checkIdempotency);
+customerRouter.use(protect, checkIdempotency);
 
-customerRouter.get("/", getCustomers);
-customerRouter.get("/:id", getCustomer);
-customerRouter.put("/:id", updateCustomerValidators, validate, updateCustomer);
+// Tailors have read-only access to customer profiles & body measurements for bespoke demands
+customerRouter.get("/", requireRole("owner", "manager", "sales", "tailor"), getCustomers);
+customerRouter.get("/:id", requireRole("owner", "manager", "sales", "tailor"), getCustomer);
+customerRouter.put(
+  "/:id",
+  requireRole("owner", "manager", "sales"),
+  updateCustomerValidators,
+  validate,
+  updateCustomer
+);
 customerRouter.delete("/:id", requireRole("owner", "manager"), deleteCustomer);
 
 export default customerRouter;

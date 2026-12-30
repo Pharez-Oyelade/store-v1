@@ -82,9 +82,9 @@ export default function MobileBottomNav() {
   const isHybrid = vendor?.businessType === "hybrid";
 
   // Aggregated counts for actionable items inside the "More" Drawer
-  // For bespoke vendors, demands is on the bottom bar, so More drawer only tracks invoices & orders
+  // For bespoke vendors, both Orders (left) and Demands (right) are on the bottom bar, so More only tracks invoices
   const moreBadgeTotal = isBespoke
-    ? (badgeCounts.invoices || 0) + (badgeCounts.orders || 0)
+    ? badgeCounts.invoices || 0
     : (badgeCounts.invoices || 0) + (badgeCounts.demands || 0);
   const hasUrgentMore = isBespoke ? false : badgeCounts.demands > 0;
 
@@ -665,10 +665,6 @@ export default function MobileBottomNav() {
                                 )}
                               >
                                 {actionBadge.count > 99 ? "99+" : actionBadge.count}
-                              </span>
-                            ) : item.badge ? (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                                {item.badge}
                               </span>
                             ) : null}
                             <ChevronRight

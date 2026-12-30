@@ -4,6 +4,7 @@ import { PLAN_LIMITS } from "../models/subscriptionModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import { createNotification } from "../services/notification.service.js";
+import { checkSeatAvailability } from "../middleware/rbac.middleware.js";
 
 /* ── GET /api/team ──────────────────────────────────────────────── */
 export const getTeamSummary = asyncHandler(async (req, res) => {
@@ -35,6 +36,14 @@ export const getTeamSummary = asyncHandler(async (req, res) => {
 export const inviteTeamMember = asyncHandler(async (req, res) => {
   const vendorId = req.vendor._id;
   const { name, email, phone = "", role = "manager", password } = req.body;
+
+  if (req.vendor.role === "admin") {
+    return sendError(res, "Team members cannot be added to platform administrator accounts.", 403);
+  }
+
+  if (req.user?.isTeamMember && role === "manager") {
+    return sendError(res, "Only the store owner can invite or assign managers.", 403);
+  }
 
   if (!name || !email) {
     return sendError(res, "Name and email are required to invite a team member.", 400);
@@ -112,11 +121,45 @@ export const updateTeamMember = asyncHandler(async (req, res) => {
     return sendError(res, "Team member not found in your store workspace.", 404);
   }
 
+  // Prevent peer-manager takeover or unauthorized manager promotion
+  if (req.user?.isTeamMember) {
+    if (member.role === "manager" || role === "manager") {
+      return sendError(
+        res,
+        "Only the store owner can modify manager accounts or assign the manager role.",
+        403
+      );
+    }
+    if (password) {
+      return sendError(
+        res,
+        "Only the store owner can reset team member passwords.",
+        403
+      );
+    }
+  }
+
+  // Enforce plan seat limit when reactivating a previously deactivated member
+  if (isActive === true && !member.isActive) {
+    const seatCheck = await checkSeatAvailability(req.vendor, member._id);
+    if (!seatCheck.allowed) {
+      return sendError(res, seatCheck.message, 403);
+    }
+  }
+
   if (name) member.name = name.trim();
   if (phone !== undefined) member.phone = phone.trim();
   if (role && TEAM_ROLES.includes(role)) member.role = role;
-  if (typeof isActive === "boolean") member.isActive = isActive;
-  if (password) member.password = password;
+  if (typeof isActive === "boolean") {
+    if (!isActive && member.isActive) {
+      member.tokenVersion = (member.tokenVersion ?? 0) + 1;
+    }
+    member.isActive = isActive;
+  }
+  if (password) {
+    member.password = password;
+    member.tokenVersion = (member.tokenVersion ?? 0) + 1;
+  }
 
   await member.save();
 

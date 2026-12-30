@@ -21,8 +21,9 @@ import { toast } from "react-hot-toast";
 export const adminKeys = {
   all: ["admin"] as const,
   kpis: () => [...adminKeys.all, "kpis"] as const,
+  vendorsRoot: () => [...adminKeys.all, "vendors"] as const,
   vendors: (params?: AdminVendorQueryParams) =>
-    [...adminKeys.all, "vendors", params] as const,
+    params ? ([...adminKeys.all, "vendors", params] as const) : ([...adminKeys.all, "vendors"] as const),
   vendor: (id: string) => [...adminKeys.all, "vendor", id] as const,
   vendorAuditLog: (id: string) =>
     [...adminKeys.all, "vendor", id, "audit-log"] as const,
@@ -43,7 +44,9 @@ export function usePlatformKPIs() {
     queryFn: async () => {
       return apiGet<PlatformKPIs>("/admin/dashboard/kpis");
     },
-    staleTime: 60_000, // 1 minute — KPIs change frequently
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -98,14 +101,15 @@ export function useToggleVendorStatus() {
       });
     },
     onSuccess: (_, { id, isActive }) => {
-      qc.invalidateQueries({ queryKey: adminKeys.vendors() });
+      qc.invalidateQueries({ queryKey: adminKeys.vendorsRoot() });
       qc.invalidateQueries({ queryKey: adminKeys.vendor(id) });
+      qc.invalidateQueries({ queryKey: adminKeys.vendorAuditLog(id) });
       qc.invalidateQueries({ queryKey: adminKeys.kpis() });
       toast.success(
         isActive ? "Vendor activated successfully" : "Vendor suspended",
       );
     },
-    onError: () => toast.error("Failed to update vendor status"),
+    onError: (err: Error) => toast.error(err.message || "Failed to update vendor status"),
   });
 }
 
@@ -129,10 +133,13 @@ export function useOverrideSubscription() {
     },
     onSuccess: (_, { id }) => {
       qc.invalidateQueries({ queryKey: adminKeys.vendor(id) });
-      qc.invalidateQueries({ queryKey: adminKeys.vendors() });
+      qc.invalidateQueries({ queryKey: adminKeys.vendorAuditLog(id) });
+      qc.invalidateQueries({ queryKey: adminKeys.vendorsRoot() });
+      qc.invalidateQueries({ queryKey: adminKeys.kpis() });
+      qc.invalidateQueries({ queryKey: adminKeys.billingHealth() });
       toast.success("Subscription updated");
     },
-    onError: () => toast.error("Failed to update subscription"),
+    onError: (err: Error) => toast.error(err.message || "Failed to update subscription"),
   });
 }
 
@@ -296,8 +303,8 @@ export function useSendVendorEmail() {
       qc.invalidateQueries({ queryKey: adminKeys.vendorAuditLog(id) });
       toast.success("Email sent to vendor");
     },
-    onError: (err: any) =>
-      toast.error(err?.response?.data?.message || "Failed to send email"),
+    onError: (err: Error) =>
+      toast.error(err.message || "Failed to send email"),
   });
 }
 
@@ -326,7 +333,7 @@ export function useSendSegmentEmail() {
         data?.message || `Email sent to ${data?.recipientCount ?? 0} vendors`,
       );
     },
-    onError: (err: any) =>
-      toast.error(err?.response?.data?.message || "Failed to send broadcast email"),
+    onError: (err: Error) =>
+      toast.error(err.message || "Failed to send broadcast email"),
   });
 }

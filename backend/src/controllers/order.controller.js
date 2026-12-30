@@ -1,46 +1,77 @@
 import Order from "../models/orderModel.js";
 import Customer from "../models/customerModel.js";
-import Product from "../models/productModel.js";
 import CustomRequest from "../models/customRequestModel.js";
 import Invoice from "../models/invoiceModel.js";
+import Supplier from "../models/supplierModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import { buildDynamicWhatsAppLink, buildCustomRequestWhatsAppLink } from "../services/whatsapp.service.js";
 import { createNotification } from "../services/notification.service.js";
 import { sendNewOrderNotificationEmail } from "../services/email.service.js";
+import { deleteImages } from "../services/cloudinary.service.js";
+import {
+  normalizeOrderItems,
+  depleteInventory,
+  restoreInventory,
+} from "../services/inventory.service.js";
 import { escapeRegex } from "../utils/escapeRegex.js";
+import { roundNaira } from "../utils/money.js";
+import { parsePagination, buildPaginationMeta } from "../utils/pagination.js";
+
+export { normalizeOrderItems, depleteInventory, restoreInventory };
+
+const ALLOWED_ORDER_SORTS = ["createdAt", "updatedAt", "totalAmount", "balanceOwed", "status"];
 
 /* ── GET /api/orders ────────────────────────────────────────────── */
 export const getOrders = asyncHandler(async (req, res) => {
   const vendorId = req.vendor._id;
   const {
-    page = 1,
-    limit = 20,
     status,
     payment,
     search,
     type = "all", // "all" | "ready_to_wear" | "bespoke"
     startDate,
     endDate,
-    sort = "createdAt",
     order: sortOrder = "desc",
   } = req.query;
 
+  const { page, limit, skip, sort } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 100,
+    allowedSorts: ALLOWED_ORDER_SORTS,
+    defaultSort: "createdAt",
+  });
+
   const dateFilter = {};
-  if (startDate) dateFilter.$gte = new Date(startDate);
-  if (endDate) dateFilter.$lte = new Date(endDate);
+  if (startDate) {
+    const start = new Date(startDate);
+    if (!Number.isNaN(start.getTime())) dateFilter.$gte = start;
+  }
+  if (endDate) {
+    const end = new Date(endDate);
+    if (!Number.isNaN(end.getTime())) {
+      // If YYYY-MM-DD date string without time, include full end day
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(endDate).trim())) {
+        end.setUTCHours(23, 59, 59, 999);
+      }
+      dateFilter.$lte = end;
+    }
+  }
 
   const orderFilter = { vendor: vendorId };
-  if (startDate || endDate) orderFilter.createdAt = dateFilter;
+  if (Object.keys(dateFilter).length > 0) orderFilter.createdAt = dateFilter;
 
   const customFilter = { vendor: vendorId };
-  if (startDate || endDate) customFilter.createdAt = dateFilter;
+  if (Object.keys(dateFilter).length > 0) customFilter.createdAt = dateFilter;
 
   // Status Filter
   if (status && status !== "all") {
     orderFilter.status = status;
     if (status === "pending") {
-      customFilter.status = { $in: ["inquiry", "quoted", "confirmed", "in_progress", "fitting"] };
+      customFilter.status = {
+        $in: ["inquiry", "quoted", "confirmed", "sourcing", "in_progress", "fitting"],
+      };
     } else {
       customFilter.status = status;
     }
@@ -76,7 +107,6 @@ export const getOrders = asyncHandler(async (req, res) => {
   }
 
 
-  const skip = (Number(page) - 1) * Number(limit);
   const sortDir = sortOrder === "asc" ? 1 : -1;
 
   let allOrdersList = [];
@@ -356,24 +386,46 @@ export const getOrders = asyncHandler(async (req, res) => {
 
 /* ── GET /api/orders/summary/debt ───────────────────────────────── */
 export const getDebtSummary = asyncHandler(async (req, res) => {
-  const result = await Order.aggregate([
-    {
-      $match: {
-        vendor: req.vendor._id,
-        status: { $nin: ["completed", "cancelled"] },
-        balanceOwed: { $gt: 0 },
+  const [orderResult, bespokeResult] = await Promise.all([
+    Order.aggregate([
+      {
+        $match: {
+          vendor: req.vendor._id,
+          status: { $nin: ["completed", "cancelled"] },
+          balanceOwed: { $gt: 0 },
+        },
       },
-    },
-    {
-      $group: {
-        _id: null,
-        totalDebt: { $sum: "$balanceOwed" },
-        orderCount: { $sum: 1 },
+      {
+        $group: {
+          _id: null,
+          totalDebt: { $sum: "$balanceOwed" },
+          orderCount: { $sum: 1 },
+        },
       },
-    },
+    ]),
+    CustomRequest.aggregate([
+      {
+        $match: {
+          vendor: req.vendor._id,
+          status: { $nin: ["completed", "cancelled"] },
+          balanceOwed: { $gt: 0 },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalDebt: { $sum: "$balanceOwed" },
+          orderCount: { $sum: 1 },
+        },
+      },
+    ]),
   ]);
 
-  const { totalDebt = 0, orderCount = 0 } = result[0] ?? {};
+  const totalDebt = roundNaira(
+    (orderResult[0]?.totalDebt || 0) + (bespokeResult[0]?.totalDebt || 0)
+  );
+  const orderCount =
+    (orderResult[0]?.orderCount || 0) + (bespokeResult[0]?.orderCount || 0);
 
   return sendSuccess(res, { totalDebt, orderCount });
 });
@@ -533,6 +585,10 @@ export const createOrder = asyncHandler(async (req, res) => {
         400
       );
     }
+  }
+
+  if (orderStatus === "completed") {
+    await updateCustomerStats(order);
   }
 
   const orderObj = order.toObject();
@@ -751,7 +807,13 @@ export const updateOrder = asyncHandler(async (req, res) => {
     };
   }
   if (deliveryFee !== undefined) {
-    order.deliveryFee = Math.max(0, Number(deliveryFee) || 0);
+    const newFee = roundNaira(Math.max(0, Number(deliveryFee) || 0));
+    order.deliveryFee = newFee;
+    const itemsSubtotal = roundNaira(
+      (order.items || []).reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 1), 0)
+    );
+    const discountAmount = roundNaira(order.discount?.amount || 0);
+    order.totalAmount = roundNaira(Math.max(0, itemsSubtotal - discountAmount + newFee));
   }
   order.status = targetStatus;
 
@@ -800,10 +862,10 @@ export const updateOrder = asyncHandler(async (req, res) => {
     throw saveErr;
   }
 
-  // Cancel any active linked invoices if order is cancelled
+  // Cancel only UNPAID linked invoices if order is cancelled (never wipe paid invoice revenue)
   if (targetStatus === "cancelled") {
     await Invoice.updateMany(
-      { order: order._id, status: { $ne: "cancelled" } },
+      { order: order._id, totalPaid: { $lte: 0 }, status: { $ne: "cancelled" } },
       { $set: { status: "cancelled" } }
     );
   }
@@ -868,6 +930,14 @@ export const deleteOrder = asyncHandler(async (req, res) => {
       );
     }
 
+    if (customRequest.referenceImages?.length > 0) {
+      await deleteImages(customRequest.referenceImages.map((img) => img.publicId)).catch(() => {});
+    }
+    await Supplier.updateMany(
+      { vendor: req.vendor._id, "purchases.customRequest": customRequest._id },
+      { $pull: { purchases: { customRequest: customRequest._id } } }
+    ).catch(() => {});
+
     await customRequest.deleteOne();
     return sendSuccess(res, null, "Bespoke order deleted successfully");
   }
@@ -899,183 +969,6 @@ export const deleteOrder = asyncHandler(async (req, res) => {
 
 
 /* ==== Private helpers ============================================= */
-
-export async function normalizeOrderItems(items, vendorId) {
-  const normalized = [];
-
-  for (const item of items) {
-    const productRef = item.product || item.productId || null;
-    const quantity = Number(item.quantity);
-
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      normalized.error = "Each item quantity must be at least 1";
-      return normalized;
-    }
-
-    if (!productRef) {
-      if (!item.productName || !item.variantLabel || item.price === undefined) {
-        normalized.error =
-          "Custom order items require productName, variantLabel, price and quantity";
-        return normalized;
-      }
-
-      normalized.push({
-        product: null,
-        productName: item.productName,
-        variantLabel: item.variantLabel,
-        price: Number(item.price),
-        quantity,
-      });
-      continue;
-    }
-
-    const product = await Product.findOne({ _id: productRef, vendor: vendorId });
-    if (!product) {
-      normalized.error = "One or more products were not found";
-      return normalized;
-    }
-
-    const variant = product.variants.find((v) => v.label === item.variantLabel);
-    if (!variant) {
-      normalized.error = `${product.name} does not have variant ${item.variantLabel}`;
-      return normalized;
-    }
-
-    if (variant.quantity < quantity) {
-      normalized.error = `Insufficient stock for ${product.name} (${item.variantLabel}). Available: ${variant.quantity}, Requested: ${quantity}`;
-      return normalized;
-    }
-
-    normalized.push({
-      product: product._id,
-      productName: product.name,
-      variantLabel: variant.label,
-      price: item.price !== undefined ? Number(item.price) : variant.price,
-      quantity,
-    });
-  }
-
-  return normalized;
-}
-
-/**
- * Decrement product variant quantities when an order is confirmed/completed.
- * Marks product as sold_out if all variants hit 0.
- * Supports compensating rollback if any product update fails midway.
- */
-export async function depleteInventory(order) {
-  const depletedRecords = [];
-
-  try {
-    for (const item of order.items) {
-      if (!item.product) continue; // Skip if no product reference
-
-      const product = await Product.findById(item.product);
-      if (!product) {
-        throw new Error(
-          `Product "${item.productName || item.product}" no longer exists in inventory.`
-        );
-      }
-
-      /*
-       * Find the matching variant by label.
-       * We match on label because that's what's stored in the order item.
-       */
-      const variant = product.variants.find((v) => v.label === item.variantLabel);
-      if (!variant) {
-        throw new Error(
-          `Variant "${item.variantLabel}" for product "${product.name}" no longer exists.`
-        );
-      }
-
-      if (variant.quantity < item.quantity) {
-        throw new Error(
-          `Insufficient stock for "${product.name}" (${variant.label}). Available: ${variant.quantity}, Requested: ${item.quantity}`
-        );
-      }
-
-      const prevQuantity = variant.quantity;
-      const prevSold = variant.sold;
-      const prevStatus = product.status;
-
-      variant.quantity = Math.max(0, variant.quantity - item.quantity);
-      variant.sold += item.quantity;
-
-      // Check if ALL variants are depleted → auto-sold-out
-      const allSoldOut = product.variants.every((v) => v.quantity === 0);
-      if (allSoldOut) product.status = "sold_out";
-
-      await product.save();
-
-      depletedRecords.push({
-        productId: product._id,
-        variantLabel: item.variantLabel,
-        prevQuantity,
-        prevSold,
-        prevStatus,
-      });
-
-      const threshold = product.lowStockThreshold ?? 5;
-      if (variant && variant.quantity <= threshold) {
-        await createNotification(order.vendor, {
-          title: "Low Stock Alert",
-          message: `Variant "${variant.label}" of product "${product.name}" is running low on stock (${variant.quantity} left).`,
-          type: "low_stock",
-          actionUrl: `/dashboard/products/edit/${product._id}`,
-        });
-      }
-    }
-  } catch (err) {
-    // Compensating rollback for any variants that were already depleted in this batch
-    for (const record of depletedRecords) {
-      try {
-        const prod = await Product.findById(record.productId);
-        if (prod) {
-          const v = prod.variants.find((vr) => vr.label === record.variantLabel);
-          if (v) {
-            v.quantity = record.prevQuantity;
-            v.sold = record.prevSold;
-          }
-          prod.status = record.prevStatus;
-          await prod.save();
-        }
-      } catch (rollbackErr) {
-        console.error(
-          `[Inventory Rollback Error] Failed to restore product ${record.productId} (${record.variantLabel}):`,
-          rollbackErr.message
-        );
-      }
-    }
-    throw err;
-  }
-}
-
-/**
- * Restore product variant quantities when an order is cancelled.
- * Reverses the depletion done by depleteInventory.
- */
-export async function restoreInventory(order) {
-  for (const item of order.items) {
-    if (!item.product) continue; // Skip custom items
-
-    const product = await Product.findById(item.product);
-    if (!product) continue;
-
-    const variant = product.variants.find((v) => v.label === item.variantLabel);
-    if (variant) {
-      variant.quantity += item.quantity;
-      variant.sold = Math.max(0, variant.sold - item.quantity);
-
-      // If the product was sold_out and now has stock, reactivate it
-      if (product.status === "sold_out") {
-        const hasStock = product.variants.some((v) => v.quantity > 0);
-        if (hasStock) product.status = "active";
-      }
-
-      await product.save();
-    }
-  }
-}
 
 /**
  * Update customer LTV and order count when an order is completed.

@@ -8,25 +8,31 @@ import crypto from "node:crypto";
  */
 async function callMetaApi(endpoint, body) {
   const url = `${process.env.WHATSAPP_CLOUD_API_URL}/${process.env.WHATSAPP_PHONE_NUMBER_ID}${endpoint}`;
-  
+
   try {
     const response = await fetch(url, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`,
-        "Content-Type": "application/json"
+        Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
     });
-    
-    const data = await response.json();
+
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text };
+    }
     if (!response.ok) {
       console.error("WhatsApp Cloud API Error:", data);
     }
     return data;
   } catch (error) {
     console.error("Error calling WhatsApp Cloud API:", error);
-    // Don't throw (fire-and-forget style for bot replies)
     return null;
   }
 }

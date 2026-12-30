@@ -13,8 +13,10 @@ export const PLAN_TIER_WEIGHTS: Record<string, number> = {
  */
 export function hasMinPlan(
   userPlan: SubscriptionPlan | string | undefined | null,
-  requiredPlan: SubscriptionPlan | string
+  requiredPlan: SubscriptionPlan | string,
+  userRole?: string | null
 ): boolean {
+  if (userRole?.toLowerCase() === "admin") return true;
   const normUser = (userPlan || "free").toLowerCase();
   const normRequired = requiredPlan.toLowerCase();
 

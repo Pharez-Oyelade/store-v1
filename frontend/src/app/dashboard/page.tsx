@@ -30,6 +30,7 @@ import {
 } from "@/hooks/useAnalytics";
 import { useOrders } from "@/hooks/useOrders";
 import { useProducts } from "@/hooks/useProducts";
+import { useCustomers } from "@/hooks/useCustomers";
 import { useSupplierSummary } from "@/hooks/useSuppliers";
 import { useCustomRequests } from "@/hooks/useCustomRequests";
 import { useAuthStore } from "@/store/authStore";
@@ -52,6 +53,7 @@ export default function DashboardPage() {
   const revenue = useRevenueSeries("daily");
   const orders = useOrders({ page: 1, limit: 5 });
   const products = useProducts({ page: 1, limit: 50 });
+  const customersCount = useCustomers({ page: 1, limit: 1 });
   const topCustomers = useTopCustomers();
   const suppliers = useSupplierSummary();
 
@@ -59,15 +61,14 @@ export default function DashboardPage() {
   const isHybrid = vendor?.businessType === "hybrid";
 
   const demands = useCustomRequests({ page: 1, limit: 5 });
+  const totalCustomers =
+    customersCount.data?.pagination?.total ?? topCustomers.data?.length ?? 0;
 
   const productList = products.data?.products ?? [];
   const lowStockProducts = productList.filter((product) =>
     product.variants.some(
       (variant) => variant.quantity <= product.lowStockThreshold,
     ),
-  );
-  const outOfStockProducts = productList.filter((product) =>
-    product.variants.some((variant) => variant.quantity === 0),
   );
 
   return (
@@ -130,36 +131,6 @@ export default function DashboardPage() {
           </div>
         }
       />
-
-      {/* {outOfStockProducts && (
-        <div className="flex flex-col w-full">
-          {outOfStockProducts.map((product) => {
-            const outOfStockVariants = product.variants.filter(
-              (variant) => variant.quantity === 0,
-            );
-            return (
-              <div
-                key={product._id}
-                className="w-full bg-red-100 mb-5 py-2 px-5 rounded-xl border-2 border-black flex items-start md:items-center gap-2"
-              >
-                <TriangleAlert className="w-5 h-5" />
-                <p className="text-md">
-                  {product.name}
-                  {outOfStockVariants.length > 0 && (
-                    <>
-                      {" "}
-                      - Variants out of stock:{" "}
-                      {outOfStockVariants
-                        .map((v) => v.label || v.sku || "Unknown")
-                        .join(", ")}
-                    </>
-                  )}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      )} */}
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -248,7 +219,7 @@ export default function DashboardPage() {
                 />
                 <MiniMetric
                   label="Customers"
-                  value={topCustomers.data?.length ?? 0}
+                  value={totalCustomers}
                   icon={Users}
                 />
                 <MiniMetric
@@ -271,7 +242,7 @@ export default function DashboardPage() {
                 />
                 <MiniMetric
                   label="Customers"
-                  value={topCustomers.data?.length ?? 0}
+                  value={totalCustomers}
                   icon={Users}
                 />
                 <MiniMetric
@@ -417,20 +388,21 @@ export default function DashboardPage() {
             ) : lowStockProducts.length ? (
               <div className="space-y-3">
                 {lowStockProducts.slice(0, 5).map((product) => (
-                  <div
+                  <Link
                     key={product._id}
-                    className="flex items-center justify-between gap-3"
+                    href={`/dashboard/products/${product._id}/edit`}
+                    className="flex items-center justify-between gap-3 rounded-lg p-1.5 -mx-1.5 hover:bg-gray-50 transition-colors"
                   >
-                    <div>
-                      <p className="text-sm font-medium text-gray-950">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-gray-950 truncate">
                         {product.name}
                       </p>
-                      <p className="text-xs text-gray-500">
+                      <p className="text-xs text-gray-500 truncate">
                         {product.category || "Uncategorized"}
                       </p>
                     </div>
                     <StatusBadge value={product.status} />
-                  </div>
+                  </Link>
                 ))}
               </div>
             ) : (

@@ -1,21 +1,30 @@
+import mongoose from "mongoose";
 import Product from "../models/productModel.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess, sendError } from "../utils/apiResponse.js";
 import { deleteImages, uploadMultipleImages } from "../services/cloudinary.service.js";
 import { escapeRegex } from "../utils/escapeRegex.js";
+import { parsePagination, buildPaginationMeta } from "../utils/pagination.js";
+
+const ALLOWED_PRODUCT_SORTS = ["createdAt", "updatedAt", "name", "basePrice", "status"];
 
 /* ── GET /api/products ──────────────────────────────────────────── */
 export const getProducts = asyncHandler(async (req, res) => {
   const vendorId = req.vendor._id;
   const {
-    page = 1,
-    limit = 20,
     status,
     category,
     search,
-    sort = "createdAt",
     order = "desc",
   } = req.query;
+
+  const { page, limit, skip, sort } = parsePagination(req.query, {
+    defaultPage: 1,
+    defaultLimit: 20,
+    maxLimit: 100,
+    allowedSorts: ALLOWED_PRODUCT_SORTS,
+    defaultSort: "createdAt",
+  });
 
   const filter = { vendor: vendorId };
 
@@ -29,30 +38,20 @@ export const getProducts = asyncHandler(async (req, res) => {
     ];
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
   const sortDir = order === "asc" ? 1 : -1;
 
   const [products, total] = await Promise.all([
     Product.find(filter)
       .sort({ [sort]: sortDir })
       .skip(skip)
-      .limit(Number(limit))
+      .limit(limit)
       .lean(),
     Product.countDocuments(filter),
   ]);
 
-  const totalPages = Math.ceil(total / Number(limit));
-
   return sendSuccess(res, {
     products,
-    pagination: {
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages,
-      hasNextPage: Number(page) < totalPages,
-      hasPrevPage: Number(page) > 1,
-    },
+    pagination: buildPaginationMeta(total, page, limit),
   });
 });
 
@@ -185,20 +184,30 @@ export const updateProduct = asyncHandler(async (req, res) => {
   // Process new uploaded images with automatic cleanup on partial failure
   const newImages = await uploadMultipleImages(req.files || []);
 
-  // Remove specific images if requested
+  // Remove specific images ONLY if they belong to THIS product (prevents cross-tenant Cloudinary IDOR)
   if (removeImageIds) {
-    const idsToRemove = Array.isArray(removeImageIds)
+    const requestedIds = Array.isArray(removeImageIds)
       ? removeImageIds
       : [removeImageIds];
-    await deleteImages(idsToRemove);
-    product.images = product.images.filter(
-      (img) => !idsToRemove.includes(img.publicId),
-    );
+    const ownedPublicIds = new Set(product.images.map((img) => img.publicId));
+    const safeIdsToRemove = requestedIds.filter((id) => ownedPublicIds.has(id));
+    if (safeIdsToRemove.length > 0) {
+      await deleteImages(safeIdsToRemove);
+      product.images = product.images.filter(
+        (img) => !safeIdsToRemove.includes(img.publicId),
+      );
+    }
   }
 
-  // Append new images (respecting max 5)
+  // Append new images (respecting max 5 and cleaning up any excess uploaded assets)
   if (newImages.length > 0) {
-    product.images = [...product.images, ...newImages].slice(0, 5);
+    const combined = [...product.images, ...newImages];
+    const kept = combined.slice(0, 5);
+    const excess = combined.slice(5);
+    if (excess.length > 0) {
+      await deleteImages(excess.map((img) => img.publicId)).catch(() => {});
+    }
+    product.images = kept;
   }
 
   // Update scalar fields
@@ -216,7 +225,25 @@ export const updateProduct = asyncHandler(async (req, res) => {
       typeof tags === "string" ? tags.split(",").map((t) => t.trim()) : tags;
   }
   if (parsedVariants !== undefined) {
-    product.variants = parsedVariants;
+    // Preserve historical variant.sold counts by matching on _id or label
+    const prevById = new Map(
+      (product.variants || []).map((v) => [v._id?.toString(), v])
+    );
+    const prevByLabel = new Map(
+      (product.variants || []).map((v) => [v.label, v])
+    );
+    product.variants = parsedVariants.map((incoming) => {
+      const prev =
+        (incoming._id && prevById.get(String(incoming._id))) ||
+        prevByLabel.get(incoming.label);
+      return {
+        ...incoming,
+        sold:
+          typeof incoming.sold === "number" && incoming.sold > 0
+            ? incoming.sold
+            : prev?.sold || 0,
+      };
+    });
   }
   if (status !== undefined) product.status = status;
   if (lowStockThreshold !== undefined)
@@ -255,6 +282,15 @@ export const bulkAction = asyncHandler(async (req, res) => {
     return sendError(res, "action and productIds[] are required", 400);
   }
 
+  if (productIds.length > 100) {
+    return sendError(res, "Bulk actions are limited to 100 products at a time", 400);
+  }
+
+  const validIds = productIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+  if (validIds.length === 0) {
+    return sendError(res, "No valid product IDs provided", 400);
+  }
+
   const validActions = ["archive", "activate", "delete"];
   if (!validActions.includes(action)) {
     return sendError(
@@ -264,8 +300,7 @@ export const bulkAction = asyncHandler(async (req, res) => {
     );
   }
 
-  // Ensure all products belong to this vendor
-  const filter = { _id: { $in: productIds }, vendor: vendorId };
+  const filter = { _id: { $in: validIds }, vendor: vendorId };
 
   if (action === "delete") {
     const products = await Product.find(filter).select("images");
