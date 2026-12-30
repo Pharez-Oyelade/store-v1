@@ -4,6 +4,7 @@ import WhatsAppSession from "../models/whatsappSessionModel.js";
 import WhatsAppLog from "../models/whatsappLogModel.js";
 import Product from "../models/productModel.js";
 import Customer from "../models/customerModel.js";
+import CustomRequest from "../models/customRequestModel.js";
 import Order from "../models/orderModel.js";
 import { normalizeOrderItems, depleteInventory } from "./inventory.service.js";
 import { createNotification } from "../services/notification.service.js";
@@ -29,6 +30,75 @@ const normalizePhone = (phone) => {
   }
   return cleaned;
 };
+
+const getPhoneVariants = (phone) => {
+  if (!phone) return [];
+  const normalized = normalizePhone(phone);
+  if (!normalized) return [phone];
+  const localFormat = normalized.startsWith("234")
+    ? `0${normalized.slice(3)}`
+    : normalized;
+  return [...new Set([phone, normalized, localFormat, `+${normalized}`])];
+};
+
+const buildPhoneRegexPattern = (rawPhoneQuery) => {
+  const digits = String(rawPhoneQuery || "").replace(/[\s\-+()]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("234") && digits.length === 13) {
+    return escapeRegex(digits.slice(3));
+  }
+  if (digits.startsWith("0") && digits.length === 11) {
+    return escapeRegex(digits.slice(1));
+  }
+  return escapeRegex(digits);
+};
+
+/**
+ * Normalizes a Mongoose Map or plain measurements object into a clean key-value object.
+ */
+export function normalizeMeasurements(raw) {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return typeof parsed === "object" && parsed !== null
+        ? normalizeMeasurements(parsed)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (raw instanceof Map) {
+    const clean = {};
+    for (const [k, v] of raw.entries()) {
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        clean[String(k)] = String(v).trim();
+      }
+    }
+    return clean;
+  }
+  if (typeof raw === "object") {
+    if (typeof raw.toJSON === "function") {
+      return normalizeMeasurements(raw.toJSON());
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (
+        !k.startsWith("$") &&
+        !k.startsWith("_") &&
+        typeof v !== "object" &&
+        typeof v !== "function" &&
+        v !== undefined &&
+        v !== null &&
+        String(v).trim() !== ""
+      ) {
+        clean[k] = String(v).trim();
+      }
+    }
+    return clean;
+  }
+  return {};
+}
 
 /* ── Vendor Authentication ──────────────────────────────────────────── */
 
@@ -122,7 +192,7 @@ async function getOrCreateSession(vendor, senderPhone, senderType, teamMember) {
  * Executes a function call returned by Gemini and returns the result
  * as a string to feed back into the conversation.
  */
-async function executeFunctionCall(fnCall, vendorId) {
+export async function executeFunctionCall(fnCall, vendorId) {
   const { name, args } = fnCall;
 
   switch (name) {
@@ -131,6 +201,9 @@ async function executeFunctionCall(fnCall, vendorId) {
 
     case "lookup_customer":
       return await lookupCustomer(vendorId, args.query);
+
+    case "get_customer_measurements":
+      return await getCustomerMeasurements(vendorId, args.query);
 
     case "create_order_draft":
       return await createOrderDraft(vendorId, args);
@@ -226,18 +299,19 @@ async function searchCatalog(vendorId, query, category) {
 /**
  * Looks up customers by name or phone number fragment.
  */
-async function lookupCustomer(vendorId, query) {
+export async function lookupCustomer(vendorId, query) {
   const safeQuery = String(query || "").trim();
   if (!safeQuery) return JSON.stringify({ found: 0, message: "No customer query provided." });
-  const isPhoneQuery = /^\d+$/.test(safeQuery.replace(/[\s\-+]/g, ""));
+  const cleanedDigits = safeQuery.replace(/[\s\-+()]/g, "");
+  const isPhoneQuery = /^\d+$/.test(cleanedDigits);
 
   let customers;
   if (isPhoneQuery) {
     customers = await Customer.find({
       vendor: vendorId,
-      phone: { $regex: escapeRegex(safeQuery.replace(/[\s\-+]/g, "")), $options: "i" },
+      phone: { $regex: buildPhoneRegexPattern(cleanedDigits), $options: "i" },
     })
-      .select("name phone email ltv orderCount")
+      .select("name phone email ltv orderCount measurements")
       .limit(5)
       .lean();
   } else {
@@ -245,7 +319,7 @@ async function lookupCustomer(vendorId, query) {
       vendor: vendorId,
       name: { $regex: escapeRegex(safeQuery), $options: "i" },
     })
-      .select("name phone email ltv orderCount")
+      .select("name phone email ltv orderCount measurements")
       .limit(5)
       .lean();
   }
@@ -259,14 +333,174 @@ async function lookupCustomer(vendorId, query) {
 
   return JSON.stringify({
     found: customers.length,
-    customers: customers.map((c) => ({
-      customerId: c._id,
-      name: c.name,
-      phone: c.phone,
-      email: c.email,
-      totalSpent: c.ltv,
-      orderCount: c.orderCount,
-    })),
+    customers: customers.map((c) => {
+      const measurements = normalizeMeasurements(c.measurements);
+      return {
+        customerId: c._id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        totalSpent: c.ltv,
+        orderCount: c.orderCount,
+        measurements,
+        hasMeasurements: Object.keys(measurements).length > 0,
+      };
+    }),
+  });
+}
+
+/**
+ * Retrieves saved measurements for matching customers (by name or phone),
+ * combining CRM profile measurements and recent bespoke request snapshots.
+ */
+export async function getCustomerMeasurements(vendorId, query) {
+  const safeQuery = String(query || "").trim();
+  if (!safeQuery) {
+    return JSON.stringify({
+      found: 0,
+      message: "Please provide a customer name or phone number to look up measurements.",
+    });
+  }
+
+  const cleanedDigits = safeQuery.replace(/[\s\-+()]/g, "");
+  const isPhoneQuery = /^\d+$/.test(cleanedDigits);
+  const phonePattern = isPhoneQuery ? buildPhoneRegexPattern(cleanedDigits) : "";
+  const namePattern = escapeRegex(safeQuery);
+
+  const customerFilter = isPhoneQuery
+    ? { vendor: vendorId, phone: { $regex: phonePattern, $options: "i" } }
+    : { vendor: vendorId, name: { $regex: namePattern, $options: "i" } };
+
+  const customers = await Customer.find(customerFilter)
+    .select("name phone email measurements updatedAt")
+    .limit(5)
+    .lean();
+
+  if (customers.length > 0) {
+    const customerIds = customers.map((c) => c._id);
+    const customerPhones = [
+      ...new Set(customers.flatMap((c) => getPhoneVariants(c.phone))),
+    ];
+
+    const requestMatchOr = [{ customer: { $in: customerIds } }];
+    if (customerPhones.length > 0) {
+      requestMatchOr.push({ "customerSnapshot.phone": { $in: customerPhones } });
+    }
+
+    const customRequests = await CustomRequest.find({
+      vendor: vendorId,
+      status: { $ne: "cancelled" },
+      $or: requestMatchOr,
+    })
+      .select("customer customerSnapshot title status measurements createdAt")
+      .sort({ createdAt: -1 })
+      .limit(15)
+      .lean();
+
+    const results = customers.map((c) => {
+      const profileMeasurements = normalizeMeasurements(c.measurements);
+      const hasProfileMeasurements = Object.keys(profileMeasurements).length > 0;
+
+      const matchingRequests = customRequests
+        .filter((req) => {
+          const matchesId = req.customer && String(req.customer) === String(c._id);
+          const matchesPhone =
+            c.phone &&
+            req.customerSnapshot?.phone &&
+            normalizePhone(req.customerSnapshot.phone) === normalizePhone(c.phone);
+          return matchesId || matchesPhone;
+        })
+        .map((req) => ({
+          requestId: req._id.toString().slice(-6).toUpperCase(),
+          title: req.title,
+          status: req.status,
+          measurements: normalizeMeasurements(req.measurements),
+          date: req.createdAt,
+        }))
+        .filter((req) => Object.keys(req.measurements).length > 0)
+        .slice(0, 3);
+
+      return {
+        customerId: c._id,
+        name: c.name,
+        phone: c.phone,
+        profileMeasurements,
+        hasProfileMeasurements,
+        recentBespokeRequests: matchingRequests,
+        hasAnyMeasurements: hasProfileMeasurements || matchingRequests.length > 0,
+      };
+    });
+
+    return JSON.stringify({
+      found: results.length,
+      customers: results,
+    });
+  }
+
+  /* Fallback: search bespoke CustomRequests directly if no Customer profile matched */
+  const requestFilter = isPhoneQuery
+    ? {
+        vendor: vendorId,
+        status: { $ne: "cancelled" },
+        "customerSnapshot.phone": { $regex: phonePattern, $options: "i" },
+      }
+    : {
+        vendor: vendorId,
+        status: { $ne: "cancelled" },
+        "customerSnapshot.name": { $regex: namePattern, $options: "i" },
+      };
+
+  const fallbackRequests = await CustomRequest.find(requestFilter)
+    .select("customerSnapshot title status measurements createdAt")
+    .sort({ createdAt: -1 })
+    .limit(5)
+    .lean();
+
+  if (!fallbackRequests.length) {
+    return JSON.stringify({
+      found: 0,
+      message: `No customer or bespoke request matching "${query}" found in your records.`,
+    });
+  }
+
+  const grouped = new Map();
+  for (const req of fallbackRequests) {
+    const name = req.customerSnapshot?.name || "Customer";
+    const phone = req.customerSnapshot?.phone || "";
+    const key = phone ? normalizePhone(phone) : name.toLowerCase();
+    const measurements = normalizeMeasurements(req.measurements);
+
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        customerId: null,
+        name,
+        phone,
+        profileMeasurements: {},
+        hasProfileMeasurements: false,
+        recentBespokeRequests: [],
+        hasAnyMeasurements: false,
+      });
+    }
+
+    if (Object.keys(measurements).length > 0) {
+      const entry = grouped.get(key);
+      if (entry.recentBespokeRequests.length < 3) {
+        entry.recentBespokeRequests.push({
+          requestId: req._id.toString().slice(-6).toUpperCase(),
+          title: req.title,
+          status: req.status,
+          measurements,
+          date: req.createdAt,
+        });
+        entry.hasAnyMeasurements = true;
+      }
+    }
+  }
+
+  const results = Array.from(grouped.values());
+  return JSON.stringify({
+    found: results.length,
+    customers: results,
   });
 }
 
